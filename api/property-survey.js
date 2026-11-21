@@ -21,7 +21,7 @@ async function generate(user,body,fetcher=fetch){
   const response=await fetcher('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body:JSON.stringify({contents:[{role:'user',parts}],generationConfig:{responseMimeType:'application/json',temperature:.1,maxOutputTokens:12000}}),signal:AbortSignal.timeout(90000)});
   if(!response.ok)throw fail(response.status===429?429:502,response.status===429?'AI 服務忙碌，請稍後再試。':'AI 服務暫時無法解析，請稍後再試。');
   const json=await response.json(),content=(json.candidates?.[0]?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||'').join('');let parsed;try{parsed=JSON.parse(content);}catch{throw fail(502,'AI 回傳資料不完整，請重新解析。');}
-  const salesData={};for(const key of model.FIELD_KEYS)if(!model.CONTACT_KEYS.includes(key)&&parsed.salesData?.[key]!=null)salesData[key]=model.text(parsed.salesData[key]).slice(0,500);
+  const salesData={};for(const [key] of fields)if(parsed.salesData?.[key]!=null)salesData[key]=model.text(parsed.salesData[key]).slice(0,500);
   return {salesData,selling_points:Array.isArray(parsed.selling_points)?parsed.selling_points.slice(0,12).map(x=>model.text(x).slice(0,500)):[],notes:model.text(parsed.notes).slice(0,5000)};
 }
 function handlerFactory({authenticate=requireFirebaseUser,admin=ensureFirebaseAdmin,fetcher=fetch,initial=initialCases}={}){return async(req,res)=>{
@@ -31,10 +31,17 @@ function handlerFactory({authenticate=requireFirebaseUser,admin=ensureFirebaseAd
     const user=await authenticate(req),{firestore}=admin();
     if(user.uid!==OWNER_UID&&!(await firestore.collection('colleagues').doc(user.uid).get()).exists)throw fail(403,'此帳號尚未開通 CRM 使用權限。');
     const service=createSurveyService(firestore);
-    if(req.method==='GET'){if(req.query?.id)return res.status(200).json({record:await service.get(user.uid,req.query.id)});await service.seed(user.uid,initial());const [cases,salesDefaults,communityDefaults]=await Promise.all([service.list(user.uid),service.getSalesDefaults(user.uid),service.getCommunityDefaults(user.uid)]);return res.status(200).json({cases,salesDefaults,communityDefaults});}
+    if(req.method==='GET'){
+      if(req.query?.id)return res.status(200).json({record:await service.get(user.uid,req.query.id)});
+      if(req.query?.community==='master')return res.status(200).json({communityMaster:await service.getCommunityMaster(),canManageCommunityMaster:user.uid===OWNER_UID});
+      await service.seed(user.uid,initial());
+      const [cases,salesDefaults,communityDefaults,communityMaster]=await Promise.all([service.list(user.uid),service.getSalesDefaults(user.uid),service.getCommunityDefaults(user.uid),service.getCommunityMaster()]);
+      return res.status(200).json({cases,salesDefaults,communityDefaults,communityMaster,canManageCommunityMaster:user.uid===OWNER_UID});
+    }
     const body=req.body||{};
     if(body.action==='save')return res.status(200).json({ok:true,...await service.save(user.uid,body.record||{})});
     if(body.action==='community-default')return res.status(200).json({ok:true,communityDefaults:await service.saveCommunityDefault(user.uid,body.preset)});
+    if(body.action==='community-master')return res.status(200).json({ok:true,entry:await service.saveCommunityMaster(user.uid,body.entry)});
     if(body.action==='sales-defaults')return res.status(200).json({ok:true,salesDefaults:await service.saveSalesDefaults(user.uid,body.salesData)});
     if(['parse','selling_points'].includes(body.action))return res.status(200).json(await generate(user,body,fetcher));
     throw fail(400,'操作不正確。');

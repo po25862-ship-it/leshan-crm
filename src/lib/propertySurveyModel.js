@@ -8,7 +8,7 @@ const GROUPS = [
   ['生活圈', [['school','學校'],['park','公園'],['market','市場'],['transport','交通'],['viewing_method','帶看方式'],['renovation','裝潢']]],
   ['店家資訊', [['store_name','門市店名'],['store_manager','店長'],['agent_broker','不動產經紀人'],['sales_rep_count','業務人數'],['sales_rep','不動產營業員'],['sales_rep_phone','營業員電話'],['sales_rep_2','第二位營業員'],['sales_rep_phone_2','第二位營業員電話'],['sales_rep_3','第三位營業員'],['sales_rep_phone_3','第三位營業員電話']]],
 ];
-const FIELD_KEYS = [...GROUPS.flatMap(([, fields])=>fields.map(([key])=>key)),'common_area_basis','common_ratio_mode','community_name'];
+const FIELD_KEYS = [...GROUPS.flatMap(([, fields])=>fields.map(([key])=>key)),'common_area_basis','common_ratio_mode','community_name','community_tower'];
 const SALES_REP_FIELDS = [['sales_rep','sales_rep_phone'],['sales_rep_2','sales_rep_phone_2'],['sales_rep_3','sales_rep_phone_3']];
 const SALES_REP_KEYS = ['sales_rep_count',...SALES_REP_FIELDS.flat()];
 const CONTACT_KEYS = ['phone','store_name','store_manager','agent_broker',...SALES_REP_KEYS];

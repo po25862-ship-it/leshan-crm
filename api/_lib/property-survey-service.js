@@ -1,6 +1,6 @@
 const crypto=require('crypto');
 const model=require('../../src/lib/propertySurveyModel');
-const {keyFor,MAX_PRESETS,normalizeCommunityPreset}=require('../../src/lib/propertySurveyCommunities');
+const {keyFor,MAX_PRESETS,normalizeCommunityPreset,normalizeSharedCommunity,communityKey,STARTER_MASTER,indexCommunities}=require('../../src/lib/propertySurveyCommunities');
 const fail=(status,message)=>Object.assign(new Error(message),{statusCode:status});
 const ID=/^[a-f0-9]{32}$/;
 const OWNER_UID='KiYlsnWcChW5muRkG167r7Mi1132';
@@ -39,6 +39,25 @@ function createSurveyService(db,{now=()=>Date.now()}={}){
       return next;
     });
   }
+  const communityMaster=()=>db.collection('propertySurveyCommunityMaster');
+  async function getCommunityMaster(){
+    const snapshot=await communityMaster().get();
+    return [...indexCommunities([...STARTER_MASTER,...snapshot.docs.map(doc=>doc.data())]).values()];
+  }
+  async function saveCommunityMaster(uid,input){
+    if(uid!==OWNER_UID)throw fail(403,'社區主檔僅供主要負責人維護。');
+    let entry;
+    try{entry=normalizeSharedCommunity(input);}catch(error){throw fail(400,error.message);}
+    const target=communityMaster().doc(caseId(communityKey(entry.name)));
+    return db.runTransaction(async tx=>{
+      const current=await tx.get(target);
+      const revision=current.exists?current.data().revision:0;
+      if(input.revision!==revision)throw fail(409,'社區主檔已在其他裝置更新。請重新讀取主檔，再開啟維護。');
+      const saved={...entry,revision:revision+1,updatedAt:now()};
+      tx.set(target,saved);
+      return saved;
+    });
+  }
   async function seed(uid,initial){
     if(uid!==OWNER_UID||!Array.isArray(initial))return;
     const marker=db.collection('propertySurveys').doc(uid).collection('meta').doc('desktop-import-v1');
@@ -46,6 +65,6 @@ function createSurveyService(db,{now=()=>Date.now()}={}){
     for(const input of initial){const draft=validateDraft(input),target=ref(uid,caseId(draft.salesData.case_name));await db.runTransaction(async tx=>{if((await tx.get(target)).exists)return;const time=now();tx.set(target,{...draft,ownerUid:uid,revision:1,createdAt:time,updatedAt:time,importedFromDesktop:true});});}
     await marker.set({completedAt:now(),count:initial.length});
   }
-  return {save,list,get,seed,getSalesDefaults,saveSalesDefaults,getCommunityDefaults,saveCommunityDefault};
+  return {save,list,get,seed,getSalesDefaults,saveSalesDefaults,getCommunityDefaults,saveCommunityDefault,getCommunityMaster,saveCommunityMaster};
 }
 module.exports={createSurveyService,caseId,validateDraft,fail,OWNER_UID};

@@ -10,15 +10,16 @@ jest.mock('../hooks/useCollection',()=>({useCollection:name=>name==='colleagues'
 jest.mock('react-router-dom',()=>{const params=new URLSearchParams();return {useSearchParams:()=>[params]};});
 jest.mock('../lib/propertySurveyRender',()=>({renderSurveyCanvas:jest.fn(async()=>({toDataURL:()=> 'data:image/png;base64,preview'})),prepareSurveyPhoto:jest.fn(),surveyPdf:jest.fn(),downloadSurvey:jest.fn()}));
 jest.mock('../lib/propertySurveyWord',()=>({surveyWord:jest.fn()}));
-let root,container,calls,failSave,mockCloudDefaults,mockCases,mockLoadedCase;
+let root,container,calls,failSave,mockCloudDefaults,mockCases,mockLoadedCase,mockCommunityMaster,mockCommunityPresets,mockCanManageCommunity;
 beforeEach(()=>{
  global.IS_REACT_ACT_ENVIRONMENT=true;localStorage.clear();calls=[];failSave=false;renderSurveyCanvas.mockReset().mockResolvedValue({toDataURL:()=> 'data:image/png;base64,preview'});
  prepareSurveyPhoto.mockReset();
  mockCloudDefaults=null;mockCases=[];mockLoadedCase=null;
+ mockCommunityMaster=undefined;mockCommunityPresets=[];mockCanManageCommunity=false;
  mockStaffError=null;mockColleagues=[{id:'staff-a',name:'測試甲',phone:'0900-000-001',branch:'樂善店'},{id:'staff-b',name:'測試乙',phone:'0900-000-002'},{id:'staff-c',name:'測試丙',phone:''},{id:'mTfncojmWcgx3XN3JYceTJFJtw03',name:'我會寫扣',phone:'0999'}];
  mockProperties=[{id:'crm-1',title:'CRM 兩房',listingNo:'DE02601414',communityName:'金捷市',area:'A7重劃區',address:'桃園市龜山區樂善二路１９３號',agentInfo:'董 韋 伶 03-3288283',totalPrice:858,floor:'3/6'},{id:'crm-2',title:'智匯學兩房',listingNo:'DD02404966',address:'桃園市龜山區牛角坡路',totalPrice:1588,floor:'8/15'}];
  global.fetch=jest.fn(async(url,options)=>{calls.push({url,options});if(options.method==='POST'){const body=JSON.parse(options.body);if(body.action==='save')return {ok:!failSave,json:async()=>failSave?{error:'儲存失敗測試'}:{ok:true,id:'a'.repeat(32),revision:1,updatedAt:1000}};if(body.action==='sales-defaults'){mockCloudDefaults=body.salesData;return {ok:true,json:async()=>({ok:true,salesDefaults:mockCloudDefaults})};}}
- return {ok:true,json:async()=>url.includes('?id=')?{record:mockLoadedCase}:{cases:mockCases,salesDefaults:mockCloudDefaults}};});
+ return {ok:true,json:async()=>url.includes('?id=')?{record:mockLoadedCase}:{cases:mockCases,salesDefaults:mockCloudDefaults,communityMaster:mockCommunityMaster,communityDefaults:mockCommunityPresets,canManageCommunityMaster:mockCanManageCommunity}};});
  container=document.createElement('div');document.body.appendChild(container);root=createRoot(container);
 });
 afterEach(()=>{act(()=>root.unmount());container.remove();});
@@ -26,6 +27,7 @@ const button=text=>[...container.querySelectorAll('button')].find(e=>e.getAttrib
 const edit=(id,value)=>act(()=>Simulate.change(container.querySelector('#'+id),{target:{value}}));
 const search=value=>act(()=>{const input=container.querySelector('[aria-label="選擇 CRM 物件"]');Simulate.focus(input);Simulate.change(input,{target:{value}});});
 const choose=id=>act(()=>[...container.querySelectorAll('[role="option"]')].find(el=>el.textContent.includes(id)).click());
+const searchCommunity=value=>act(()=>{const input=container.querySelector('.survey-community input[role="combobox"]');Simulate.focus(input);Simulate.change(input,{target:{value}});});
 test('selecting a community fills its available defaults, keeps an edited date, and saves only community fields',async()=>{
   await act(async()=>root.render(<PropertySurvey/>));
   const existingFetch=global.fetch;
@@ -39,15 +41,66 @@ test('selecting a community fills its available defaults, keeps an edited date, 
     return existingFetch(url,options);
   });
   edit('survey-completion_date','單案核對日');
-  act(()=>{const input=container.querySelector('.survey-community input');Simulate.focus(input);Simulate.change(input,{target:{value:'甲子園'}});});
+  searchCommunity('甲子園');
   choose('竹城甲子園');
-  act(()=>button('帶入社區資料').click());
   expect(container.querySelector('#survey-school').value).toContain('樂善國小');
   expect(container.querySelector('#survey-completion_date').value).toBe('單案核對日');
   await act(async()=>button('儲存為我的社區預設').click());
   expect(saved).toMatchObject({name:'竹城甲子園',values:{park:'樂善公園',completion_date:'單案核對日'}});
   expect(Object.keys(saved.values)).toHaveLength(8);
   expect(button('更新我的社區預設')).toBeTruthy();
+});
+test('shared community data takes precedence and switching towers updates the editable date without publishing case changes',async()=>{
+  mockCommunityMaster=[{name:'金捷市',values:{school:'店內共用學校',park:'共用公園'},towers:[{name:'甲棟',completionDate:'2021/01/01'},{name:'乙棟',completionDate:'2022/02/02'}],revision:1}];
+  mockCommunityPresets=[{name:'金捷市',values:{school:'個人預設學校',completion_date:'2010/01/01'}}];
+  await act(async()=>root.render(<PropertySurvey/>));
+  edit('survey-case_name','棟別測試');
+  searchCommunity('金捷');
+  choose('金捷市');
+  expect(container.querySelector('#survey-school').value).toBe('店內共用學校');
+  expect(container.querySelector('#survey-completion_date').value).toBe('');
+  expect(button('維護社區主檔')).toBeUndefined();
+  const setTower=value=>act(()=>Simulate.change(container.querySelector('.survey-community-tower select'),{target:{value}}));
+  setTower('甲棟');
+  expect(container.querySelector('#survey-completion_date').value).toBe('2021/01/01');
+  setTower('乙棟');
+  expect(container.querySelector('#survey-completion_date').value).toBe('2022/02/02');
+  edit('survey-completion_date','2022/02/03');
+  await act(async()=>button('儲存案件').click());
+  const posts=calls.filter(call=>call.options.method==='POST').map(call=>JSON.parse(call.options.body));
+  expect(posts.map(post=>post.action)).toEqual(['save']);
+  expect(posts[0].record.salesData).toMatchObject({community_name:'鴻築金捷市',community_tower:'乙棟',completion_date:'2022/02/03'});
+  expect(posts[0].record.communityAppliedValues.completion_date).toBeUndefined();
+});
+test('the owner can save an additional tower without using the individual case date',async()=>{
+  mockCanManageCommunity=true;
+  const request=global.fetch;
+  let saved;
+  global.fetch=jest.fn((url,options)=>{
+    const body=options?.body&&JSON.parse(options.body);
+    if(body?.action==='community-master'){
+      saved=body.entry;
+      return Promise.resolve({ok:true,json:async()=>({entry:{...saved,revision:saved.revision+1}})});
+    }
+    return request(url,options);
+  });
+  await act(async()=>root.render(<PropertySurvey/>));
+  edit('survey-completion_date','單案核對日');
+  searchCommunity('甲子園');
+  choose('竹城甲子園');
+  act(()=>button('維護社區主檔').click());
+  act(()=>button('新增棟別').click());
+  const editor=container.querySelector('.survey-master-editor');
+  const [name,date]=[...editor.querySelectorAll('.survey-tower-row input')].slice(-2);
+  act(()=>Simulate.change(name,{target:{value:'B棟'}}));
+  act(()=>Simulate.change(date,{target:{value:'民國111年5月2日'}}));
+  await act(async()=>Simulate.submit(editor));
+  expect(saved.revision).toBe(0);
+  expect(saved.towers).toEqual([{name:'A棟',completionDate:'民國110年11月19日'},{name:'B棟',completionDate:'民國111年5月2日'}]);
+  expect(saved.values.completion_date).toBeUndefined();
+  expect(container.querySelector('#survey-completion_date').value).toBe('單案核對日');
+  expect(container.querySelector('.survey-master-editor')).toBeNull();
+  expect([...container.querySelectorAll('.survey-community-tower option')].map(option=>option.value)).toEqual(['','A棟','B棟']);
 });
 test('selecting a font and marking a selling point updates the preview and persists both choices',async()=>{
   await act(async()=>root.render(<PropertySurvey/>));
@@ -127,8 +180,11 @@ test('mobile toolbar keeps three compact controls and offers all export formats 
  }finally{window.innerWidth=width;}
 });
 test('CRM import brings in values and separates floor/total floors',async()=>{
+ mockCommunityMaster=[{name:'鴻築金捷市',values:{school:'社區學校'},towers:[{name:'A棟',completionDate:'2022/01/01'}],revision:1}];
  await act(async()=>root.render(<PropertySurvey/>));search('CRM');choose('CRM 兩房');act(()=>button('帶入物件').click());
  expect(container.querySelector('#survey-case_name').value).toBe('CRM 兩房');expect(container.querySelector('#survey-sale_floor').value).toBe('3');expect(container.querySelector('#survey-total_floors').value).toBe('6');
+ expect(container.querySelector('#survey-school').value).toBe('社區學校');
+ expect(container.querySelector('#survey-completion_date').value).toBe('');
 });
 test('CRM picker searches normalized IDs, communities, addresses, agents and multiple keywords locally',async()=>{
  await act(async()=>root.render(<PropertySurvey/>));const initialCalls=calls.length;

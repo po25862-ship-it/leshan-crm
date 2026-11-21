@@ -13,6 +13,7 @@ import SurveyTypographyPanel from '../components/SurveyTypographyPanel';
 import SurveyCommunityDefaults from '../components/SurveyCommunityDefaults';
 import SurveySellingPoints from '../components/SurveySellingPoints';
 import {resolveAppearance} from '../lib/propertySurveyAppearance';
+import {applyCommunity,canonicalCommunity,communityKey,indexCommunities,FIELDS as COMMUNITY_FIELDS,STARTER_MASTER} from '../lib/propertySurveyCommunities';
 import {normalizeEmphasis,resolveTypography} from '../lib/propertySurveyTypography';
 import {matchesPropertyKeyword} from '../lib/propertyKeywordSearch';
 import {displayPropertyAgent} from '../lib/propertyAgent';
@@ -25,7 +26,10 @@ import './PropertySurvey.css';
 const empty=(previous={})=>({salesData:{},rawText:'',notes:'',sellingPointsText:'',sellingPointEmphasis:[],floorplanBase64:'',appearance:resolveAppearance(previous.appearance),typography:resolveTypography(previous.typography)});
 function readDraft(uid,defaults){let draft;try{draft=JSON.parse(localStorage.getItem('leshan-survey-draft-'+uid));}catch{}const record=draft||empty();if(defaults&&!record.id&&!model.salesReps(record.salesData).some(rep=>rep.name||rep.phone))record.salesData={...record.salesData,...defaults};return record;}
 function hasDraftContacts(uid){try{const draft=JSON.parse(localStorage.getItem('leshan-survey-draft-'+uid));return Boolean(draft?.id||model.salesReps(draft?.salesData||{}).some(rep=>rep.name||rep.phone));}catch{return false;}}
-async function request(user,body,id){const token=await user.getIdToken();const response=await fetch('/api/property-survey'+(id?'?id='+encodeURIComponent(id):''),{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});const result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||'雲端暫時無法連線，請稍後再試。');return result;}
+async function request(user,body,id,params){
+  const query=id?'?id='+encodeURIComponent(id):params?'?'+new URLSearchParams(params):'';
+  const token=await user.getIdToken();const response=await fetch('/api/property-survey'+query,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});const result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||'雲端暫時無法連線，請稍後再試。');return result;
+}
 export default function PropertySurvey(){
   const {user}=useAuth(),{items:properties}=useCollection('properties','createdAt');
   const {items:colleagues,loading:staffLoading,error:staffError}=useCollection('colleagues','name');
@@ -35,6 +39,8 @@ export default function PropertySurvey(){
   const dirty=useRef(false),imported=useRef(false),busyRef=useRef(false),sourceInput=useRef(null),photoInput=useRef(null),photoJob=useRef(null),lastPhoto=useRef(null),operation=useRef(0);
   const [photoTask,setPhotoTask]=useState(null),[photoError,setPhotoError]=useState(''),[busyAction,setBusyAction]=useState(''),[completedAction,setCompletedAction]=useState('');
   const [communityDefaults,setCommunityDefaults]=useState([]);
+  const [communityMaster,setCommunityMaster]=useState(STARTER_MASTER);
+  const [canManageCommunity,setCanManageCommunity]=useState(false);
   const isMobile=useIsMobile(),toolbar=useRef(null),downloadMenu=useRef(null);useStickyToolbarOffset(toolbar,isMobile);
   useEffect(()=>{if(busy&&downloadMenu.current)downloadMenu.current.open=false;},[busy]);
   useEffect(()=>()=>{operation.current++;const job=photoJob.current;photoJob.current=null;job?.abort();lastPhoto.current=null;},[]);
@@ -44,10 +50,28 @@ export default function PropertySurvey(){
   const ratioMode=model.commonRatioMode(record.salesData),ratio=model.commonRatio(record.salesData);
   const propertyOptions=useMemo(()=>properties.map(property=>({value:property.id,label:[property.title||'未填案名',property.listingNo].filter(Boolean).join(' · '),description:[{active:'在售',onHold:'暫時不賣',sold:'已售出'}[property.status||'active']||property.status,property.address,String(property.agentInfo||'').trim()?displayPropertyAgent(property.agentInfo):''].filter(Boolean).join(' · ')})),[properties]);
   useEffect(()=>{const timer=setTimeout(()=>{try{localStorage.setItem('leshan-survey-draft-'+user.uid,JSON.stringify(record));}catch{/* Cloud save remains available when browser draft storage is full. */}},400);return()=>clearTimeout(timer);},[record,user.uid]);
-  async function refresh(){try{const result=await request(user);setCases(result.cases||[]);setCommunityDefaults(result.communityDefaults||[]);}catch(e){setError(e.message);}finally{setLoading(false);}}
-  useEffect(()=>{let active=true;request(user).then(result=>{if(!active)return;setCases(result.cases||[]);setCommunityDefaults(result.communityDefaults||[]);const defaults=acceptSalesDefaults(result.salesDefaults);if(defaults&&canHydrateDefaults.current)setRecord(current=>({...current,salesData:{...current.salesData,...defaults}}));else if(!result.salesDefaults&&!getSalesDefaults()&&model.salesReps(initialSales.current).some(rep=>rep.name))rememberSales(initialSales.current);}).catch(e=>{if(active)setError(e.message);}).finally(()=>{if(active)setLoading(false);});return()=>{active=false;};},[user,acceptSalesDefaults,rememberSales,getSalesDefaults]);
+  function acceptCommunityMaster(result){
+    setCommunityMaster(result.communityMaster||STARTER_MASTER);
+    setCanManageCommunity(result.canManageCommunityMaster===true);
+  }
+  function acceptCaseList(result){
+    setCases(result.cases||[]);
+    setCommunityDefaults(result.communityDefaults||[]);
+    acceptCommunityMaster(result);
+  }
+  async function refresh(){try{acceptCaseList(await request(user));}catch(e){setError(e.message);}finally{setLoading(false);}}
+  useEffect(()=>{let active=true;request(user).then(result=>{if(!active)return;acceptCaseList(result);const defaults=acceptSalesDefaults(result.salesDefaults);if(defaults&&canHydrateDefaults.current)setRecord(current=>({...current,salesData:{...current.salesData,...defaults}}));else if(!result.salesDefaults&&!getSalesDefaults()&&model.salesReps(initialSales.current).some(rep=>rep.name))rememberSales(initialSales.current);}).catch(e=>{if(active)setError(e.message);}).finally(()=>{if(active)setLoading(false);});return()=>{active=false;};},[user,acceptSalesDefaults,rememberSales,getSalesDefaults]);
   function contactsForNew(){return {...Object.fromEntries(model.CONTACT_KEYS.map(k=>[k,record.salesData?.[k]||''])),...getSalesDefaults()};}
-  useEffect(()=>{const id=params.get('propertyId'),property=properties.find(p=>p.id===id);if(!property||imported.current||busyRef.current)return;imported.current=true;if(dirty.current&&!window.confirm('從 CRM 帶入物件將取代目前尚未儲存的物調，確定繼續嗎？'))return;resetPhotoStatus();canHydrateDefaults.current=true;setRecord({...empty(record),salesData:{...contactsForNew(),...model.fromCrm(property)}});setPropertyId(id);setPreview(null);dirty.current=true;},[params,properties,record.salesData,busy]);
+  function draftFromProperty(property){
+    const salesData={...contactsForNew(),...model.fromCrm(property)};
+    const name=canonicalCommunity(salesData.community_name);
+    const draft={...empty(record),salesData};
+    if(!name)return draft;
+    const preset=indexCommunities([...communityDefaults,...communityMaster]).get(communityKey(name));
+    const result=applyCommunity(salesData,null,name,preset);
+    return {...draft,salesData:result.salesData,communityAppliedValues:result.communityAppliedValues};
+  }
+  useEffect(()=>{const id=params.get('propertyId'),property=properties.find(p=>p.id===id);if(!property||loading||imported.current||busyRef.current)return;imported.current=true;if(dirty.current&&!window.confirm('從 CRM 帶入物件將取代目前尚未儲存的物調，確定繼續嗎？'))return;resetPhotoStatus();canHydrateDefaults.current=true;setRecord(draftFromProperty(property));setPropertyId(id);setPreview(null);dirty.current=true;},[params,properties,record.salesData,busy,loading,communityMaster,communityDefaults]);
   function resetPhotoStatus(){lastPhoto.current=null;setPhotoError('');setError('');setCompletedAction('');}
   function change(patch){setCompletedAction('');setRecord(current=>({...current,...patch,...(typeof patch.sellingPointsText==='string'?{sellingPointEmphasis:normalizeEmphasis(current.sellingPointEmphasis,model.sellingPoints(patch.sellingPointsText))}:{})}));setPreview(null);setNotice('資料已修改；產生預覽時會自動儲存到雲端。');dirty.current=true;}
   function field(key,value){const salesData={...record.salesData,[key]:value};if(model.SALES_REP_KEYS.includes(key)){canHydrateDefaults.current=false;rememberSales(salesData);}change({salesData});}
@@ -58,6 +82,21 @@ export default function PropertySurvey(){
     setCommunityDefaults(result.communityDefaults||[]);
     setNotice('已儲存「'+preset.name+'」的社區預設，同帳號可在主、副系統使用。');
   },'save-community');}
+  async function saveCommunityMaster(entry){
+    let saved=false;
+    await perform(async()=>{
+      const result=await request(user,{action:'community-master',entry});
+      if(!result.entry?.name)throw new Error('尚未收到主檔儲存結果。請重新讀取主檔。');
+      setCommunityMaster(current=>[...indexCommunities([...current,result.entry]).values()]);
+      saved=true;
+      setNotice('已更新「'+result.entry.name+'」的店內社區主檔，主、副系統共用。');
+    },'save-community-master');
+    return saved;
+  }
+  function reloadCommunityMaster(){return perform(async()=>{
+    acceptCommunityMaster(await request(user,null,null,{community:'master'}));
+    setNotice('已重新讀取店內社區主檔。');
+  },'reload-community-master');}
   async function saveSnapshot(){const normalized=model.normalizeDraft(record);canHydrateDefaults.current=false;const result=await request(user,{action:'save',record:{...normalized,...(record.id?{id:record.id,revision:record.revision}:{})}}),next={...normalized,...result};delete next.ok;setRecord(next);dirty.current=false;setNotice('已儲存到雲端案件記錄（'+new Date(result.updatedAt).toLocaleTimeString('zh-TW',{timeZone:'Asia/Taipei'})+'）。');await refresh();return next;}
   async function ensurePreview(){if(preview)return {canvas:preview.canvas,record};setNotice('正在儲存到雲端…');const saved=await saveSnapshot();setNotice('案件已自動儲存，正在產生物調預覽…');const canvas=await renderSurveyCanvas(saved);setPreview({canvas,url:canvas.toDataURL('image/png')});setNotice('案件已自動儲存；預覽已更新，共 1 頁。');return {canvas,record:saved};}
   const previewNow=()=>perform(async()=>{setPreview(null);setNotice('正在儲存到雲端…');const saved=await saveSnapshot();setNotice('案件已自動儲存，正在產生物調預覽…');const canvas=await renderSurveyCanvas(saved);setPreview({canvas,url:canvas.toDataURL('image/png')});setTab('preview');setNotice('案件已自動儲存；預覽已更新，共 1 頁。');},'preview');
@@ -78,8 +117,12 @@ export default function PropertySurvey(){
   }
   function dropPhoto(event){event.preventDefault();event.stopPropagation();if(busyRef.current)return;const items=Array.from(event.dataTransfer?.items||[]);if(items.some(item=>item.webkitGetAsEntry?.()?.isDirectory)){setPhotoError('請拖入照片檔案，不要拖入整個資料夾。');return;}const listed=Array.from(event.dataTransfer?.files||[]),files=listed.length?listed:items.filter(item=>item.kind==='file').map(item=>item.getAsFile?.()).filter(Boolean);if(files.length!==1){setPhotoError(files.length?'內頁照片一次加入一張，請選擇要放在物調上的照片。':'請拖曳電腦裡的照片檔案，或按「選擇照片」；網頁連結不能當作照片加入。');return;}photo(files[0]);}
   async function importJson(file){if(!file)return;await perform(async()=>{if(file.size>8*1024*1024)throw new Error('案件檔案過大，請使用單筆案件 JSON。');let data;try{data=JSON.parse(await file.text());}catch{throw new Error('案件檔案不是有效的 JSON。');}if(!data.salesData)throw new Error('請選擇本機物調工具 cases 資料夾中的案件 JSON。');if(data.floorplanBase64){const blob=await(await fetch(data.floorplanBase64)).blob();data.floorplanBase64=await prepareSurveyPhoto(blob);}const normalized=model.normalizeDraft(data);if(dirty.current&&!window.confirm('匯入將取代目前尚未儲存的物調，確定繼續嗎？'))return;resetPhotoStatus();canHydrateDefaults.current=false;setRecord(normalized);setPreview(null);setTab('edit');dirty.current=true;setNotice('案件已匯入，請核對後產生預覽並儲存。');});}
-  async function analyze(action){await perform(async()=>{const images=[];if(action==='parse')for(const file of analysisFiles)images.push(await prepareSurveyPhoto(file));setNotice(action==='parse'?'AI 正在解析，請稍候…':'AI 正在整理介紹分析…');const result=await request(user,{action,text:record.rawText,images,salesData:record.salesData});const patch={};if(action==='parse'){patch.salesData={...record.salesData,...result.salesData,common_area_basis:'auto',common_ratio_mode:model.commonRatioMode(record.salesData)};patch.notes=result.notes||'';}if(result.selling_points?.length)patch.sellingPointsText=result.selling_points.map((x,i)=>`${i+1}. ${x}`).join('\n');change(patch);setNotice('解析完成，請核對售價、坪數、樓層和管理費，再儲存預覽。');});}
-  function bringFromCrm(){const property=properties.find(p=>p.id===propertyId);if(!property)return;if(dirty.current&&!window.confirm('帶入 CRM 資料將取代目前物調內容，確定繼續嗎？'))return;resetPhotoStatus();canHydrateDefaults.current=true;setRecord({...empty(record),salesData:{...contactsForNew(),...model.fromCrm(property)}});setPreview(null);dirty.current=true;setNotice('已帶入 CRM 物件，請補齊其餘欄位。');}
+  async function analyze(action){await perform(async()=>{const images=[];if(action==='parse')for(const file of analysisFiles)images.push(await prepareSurveyPhoto(file));setNotice(action==='parse'?'AI 正在解析，請稍候…':'AI 正在整理介紹分析…');const result=await request(user,{action,text:record.rawText,images,salesData:record.salesData});const patch={};if(action==='parse'){
+    const fields={...result.salesData};
+    if(record.salesData?.community_name)for(const [key] of COMMUNITY_FIELDS)if(!fields[key])delete fields[key];
+    patch.salesData={...record.salesData,...fields,common_area_basis:'auto',common_ratio_mode:model.commonRatioMode(record.salesData)};patch.notes=result.notes||'';
+  }if(result.selling_points?.length)patch.sellingPointsText=result.selling_points.map((x,i)=>`${i+1}. ${x}`).join('\n');change(patch);setNotice('解析完成，請核對售價、坪數、樓層和管理費，再儲存預覽。');});}
+  function bringFromCrm(){const property=properties.find(p=>p.id===propertyId);if(!property)return;if(dirty.current&&!window.confirm('帶入 CRM 資料將取代目前物調內容，確定繼續嗎？'))return;resetPhotoStatus();canHydrateDefaults.current=true;setRecord(draftFromProperty(property));setPreview(null);dirty.current=true;setNotice('已帶入 CRM 物件及可用的社區資料，請核對其餘欄位。');}
   const visibleCases=cases.filter(c=>[c.case_name,c.address].some(v=>String(v||'').includes(historyFilter.trim())));
   return <main className="survey-tool">
     <header className="survey-heading"><div><p className="survey-eyebrow">樂善房仲 CRM</p><h2><FileText size={24}/>物調製作</h2><p>填寫資料、預覽，再下載。產生預覽前自動儲存到雲端，各裝置可接續使用。</p></div><button className="btn ghost" disabled={busy} onClick={newCase}><Plus size={16}/>新案件</button></header>
@@ -99,7 +142,7 @@ export default function PropertySurvey(){
     {tab==='history'&&<section className="panel survey-history"><div className="survey-history-top"><h3>我的雲端物調</h3><button className="btn ghost" disabled={busy||loading} onClick={refresh}><RefreshCw size={14}/>重新整理</button></div><input aria-label="搜尋物調案件" placeholder="搜尋案名或地址" value={historyFilter} onChange={e=>setHistoryFilter(e.target.value)}/>{loading?<p>讀取案件中…</p>:visibleCases.length?visibleCases.map(c=><article key={c.id}><div><strong>{c.case_name}</strong><p>{c.address||'尚無地址'}{c.price_wan?' · '+c.price_wan+' 萬':''}</p><small>{new Date(c.updatedAt).toLocaleString('zh-TW',{timeZone:'Asia/Taipei'})}</small></div><button className="btn ghost" disabled={busy} onClick={()=>load(c.id)}>載入編輯</button></article>):<p>目前沒有符合的案件。可新增物調，或從本機案件 JSON 匯入。</p>}</section>}
     {tab==='edit'&&<fieldset disabled={busy&&!photoTask} className="survey-edit">
       <section className="panel"><h3>從既有資料帶入</h3><div className="survey-import-row survey-crm-import"><SearchSelect label="搜尋 CRM 案件" inputProps={{'aria-label':'選擇 CRM 物件'}} value={propertyId} options={propertyOptions} allowCustom={false} disabled={busy} placeholder="輸入案名、委託編號、地址或業務姓名" filterOption={(option,query)=>matchesPropertyKeyword(propertyById.get(option.value),query)} onSearchInput={()=>setPropertyId('')} onChange={setPropertyId}/><button className="btn ghost" onClick={bringFromCrm} disabled={!propertyId||busy}>帶入物件</button><label className="btn ghost survey-file-button"><Upload size={15}/>匯入本機案件 JSON<input type="file" accept=".json,application/json" disabled={busy} onChange={e=>{importJson(e.target.files?.[0]);e.target.value='';}}/></label></div><p className="survey-hint">可搜尋案名、委託編號、地址、社區、商圈或業務姓名；多個關鍵字可用空格分開。選好案件後，再按「帶入物件」。</p></section>
-      <SurveyCommunityDefaults record={record} properties={properties} presets={communityDefaults} loading={loading} disabled={busy} onApply={({salesData,communityAppliedValues},message)=>{change({salesData,communityAppliedValues});setNotice(message);}} onSave={saveCommunity}/>
+      <SurveyCommunityDefaults record={record} properties={properties} presets={communityDefaults} master={communityMaster} canManage={canManageCommunity} loading={loading} disabled={busy} onApply={({salesData,communityAppliedValues},message)=>{change({salesData,communityAppliedValues});setNotice(message);}} onSave={saveCommunity} onSaveMaster={saveCommunityMaster} onReloadMaster={reloadCommunityMaster}/>
       <section className="panel"><h3>謄本／物調照片解析</h3><label htmlFor="survey-raw">貼上建物或土地謄本、物件文字</label><textarea id="survey-raw" value={record.rawText||''} onChange={e=>change({rawText:e.target.value})} placeholder="把資料貼在這裡，AI 會協助帶入下列表單。"/><div className="survey-import-row"><label className="btn ghost survey-file-button">選擇物調照片（最多 3 張）<input ref={sourceInput} disabled={busy} type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={e=>{const files=Array.from(e.target.files||[]);if(files.length>3){setError('每次最多解析三張照片。');e.target.value='';setAnalysisFiles([]);}else setAnalysisFiles(files);}}/></label><span>{analysisFiles.length?`已選 ${analysisFiles.length} 張`:''}</span><button className="btn" onClick={()=>analyze('parse')} disabled={busy||(!record.rawText?.trim()&&!analysisFiles.length)}>AI 解析並帶入</button></div>{record.notes&&<p className="survey-source-notes">解析備註：{record.notes}</p>}</section>
       {model.GROUPS.map(([name,fields])=><section className="panel" key={name}><h3>{name}</h3>{name==='物件現況'&&<p className="survey-hint">{model.floorLine(record.salesData||{})}（可填數字或含單位文字；無地下室填 0）</p>}<div className="survey-fields">{fields.filter(([key])=>!model.SALES_REP_KEYS.includes(key)).map(([key,label])=><label key={key} className={key==='address'?'wide':''} htmlFor={'survey-'+key}>{label}{key==='case_name'?' *':''}<input id={'survey-'+key} value={key==='common_ratio_percent'&&ratioMode==='auto'?ratio.value||'':record.salesData?.[key]??''} readOnly={key==='common_ratio_percent'&&ratioMode==='auto'} aria-describedby={key==='common_ratio_percent'?'survey-ratio-hint':undefined} maxLength={key==='case_name'?120:500} onChange={e=>field(key,e.target.value)}/></label>)}</div>
         {name==='坪數與車位'&&<div className="survey-ratio-settings">

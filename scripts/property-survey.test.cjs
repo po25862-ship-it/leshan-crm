@@ -4,8 +4,16 @@ const {createSurveyService,caseId,OWNER_UID}=require('../api/_lib/property-surve
 const {handlerFactory}=require('../api/property-survey');
 const {DEFAULT_APPEARANCE}=require('../src/lib/propertySurveyAppearance');
 const {DEFAULT_TYPOGRAPHY,sellingPointRuns}=require('../src/lib/propertySurveyTypography');
-const {applyCommunity,STARTER_PRESETS}=require('../src/lib/propertySurveyCommunities');
-function database(){const rows=new Map();const ref=path=>({path,collection:name=>collection(path+'/'+name),get:async()=>({id:path.split('/').pop(),exists:rows.has(path),data:()=>rows.get(path)}),set:async value=>rows.set(path,value)});const collection=path=>({doc:id=>ref(path+'/'+id),orderBy:()=>({limit:()=>({get:async()=>({docs:[...rows].filter(([k])=>k.startsWith(path+'/')&&k.slice(path.length+1).split('/').length===1).map(([k,v])=>({id:k.split('/').pop(),data:()=>v}))})})})});return {rows,collection,runTransaction:async fn=>fn({get:r=>r.get(),set:(r,v)=>rows.set(r.path,v)})};}
+const {applyCommunity,normalizeSharedCommunity,STARTER_MASTER}=require('../src/lib/propertySurveyCommunities');
+function database(){
+ const rows=new Map();
+ const ref=path=>({path,collection:name=>collection(path+'/'+name),get:async()=>({id:path.split('/').pop(),exists:rows.has(path),data:()=>rows.get(path)}),set:async value=>rows.set(path,value)});
+ const collection=path=>{
+  const get=async()=>({docs:[...rows].filter(([k])=>k.startsWith(path+'/')&&k.slice(path.length+1).split('/').length===1).map(([k,v])=>({id:k.split('/').pop(),data:()=>v}))});
+  return {doc:id=>ref(path+'/'+id),get,orderBy:()=>({limit:()=>({get})})};
+ };
+ return {rows,collection,runTransaction:async fn=>fn({get:r=>r.get(),set:(r,v)=>rows.set(r.path,v)})};
+}
 const draft=name=>({salesData:{case_name:name,sale_floor:3,total_floors:6,basement_floors:0},sellingPointsText:'1. 鄰近公園',rawText:'原始文字'});
 test('survey typography and valid emphasis survive a save and old cases keep the original font',async()=>{
  const service=createSurveyService(database());
@@ -19,8 +27,8 @@ test('survey typography and valid emphasis survive a save and old cases keep the
  assert.deepEqual(model.normalizeDraft({...draft('無效設定'),typography:{font:'not-a-font',sizePercent:300,lineSpacing:0,bold:'no'}}).typography,DEFAULT_TYPOGRAPHY);
 });
 test('switching communities replaces inherited data and preserves a checked case-specific value',()=>{
- const [starter]=STARTER_PRESETS;
- const initial=applyCommunity({case_name:'個案',completion_date:'單案日期'},null,starter.name,starter);
+ const [starter]=STARTER_MASTER;
+ const initial=applyCommunity({case_name:'個案',completion_date:'單案日期'},null,starter.name,starter,'A棟');
  assert.equal(initial.salesData.park,starter.values.park);
  assert.equal(initial.salesData.completion_date,'單案日期');
  assert.deepEqual(initial.retained,['建築完成日期']);
@@ -29,6 +37,42 @@ test('switching communities replaces inherited data and preserves a checked case
  assert.equal(next.salesData.school,'');
  assert.equal(next.salesData.completion_date,'單案日期');
  assert.deepEqual(model.normalizeDraft(next).communityAppliedValues,{park:'另一公園'});
+});
+test('tower dates apply only to the selected tower and persist only on that survey',async()=>{
+ const master={name:'測試主檔',values:{park:'鄰近公園'},towers:[{name:'甲棟',completionDate:'2021/01/01'},{name:'乙棟',completionDate:'2022/02/02'}]};
+ const blank=applyCommunity({case_name:'物調'},null,master.name,master);
+ assert.equal(blank.salesData.completion_date,undefined);
+ const first=applyCommunity(blank.salesData,blank.communityAppliedValues,master.name,master,'甲 棟');
+ const second=applyCommunity(first.salesData,first.communityAppliedValues,master.name,master,'乙棟');
+ assert.equal(first.salesData.completion_date,'2021/01/01');
+ assert.equal(second.salesData.completion_date,'2022/02/02');
+ assert.equal(second.salesData.community_tower,'乙棟');
+ assert.equal(applyCommunity(second.salesData,second.communityAppliedValues,master.name,master).salesData.completion_date,'');
+ const service=createSurveyService(database()),saved=await service.save('A',second);
+ assert.equal((await service.get('A',saved.id)).salesData.community_tower,'乙棟');
+ assert.throws(()=>normalizeSharedCommunity({name:master.name,towers:[master.towers[0],{...master.towers[0],name:'甲 棟'}]}),/不能重複/);
+});
+test('the same shared catalog is readable by colleagues, only the owner can write, and stale revisions cannot win',async()=>{
+ const db=database();
+ await db.collection('colleagues').doc('A').set({name:'同事甲'});
+ await db.collection('colleagues').doc('B').set({name:'同事乙'});
+ const handler=handlerFactory({authenticate:async req=>({uid:req.uid}),admin:()=>({firestore:db}),initial:()=>[]});
+ const call=async (uid,req)=>{const res={setHeader(){},status(code){this.code=code;return this;},json(value){this.value=value;return this;}};await handler({uid,...req},res);return res;};
+ const entry={name:'甲子園',revision:0,values:{park:'核對後的公園',completion_date:'錯誤的共用日期',case_name:'個資'},towers:[{name:'B棟',completionDate:'2025/01/01',address:'不共用'}]};
+ const save=uid=>call(uid,{method:'POST',body:{action:'community-master',uid:OWNER_UID,entry}});
+ assert.equal((await save('A')).code,403);
+ assert.equal((await call('外部',{method:'GET',query:{community:'master'}})).code,403);
+ const saved=await save(OWNER_UID);
+ assert.equal(saved.code,200);
+ assert.deepEqual(saved.value.entry.values,{park:'核對後的公園'});
+ assert.deepEqual(saved.value.entry.towers,[{name:'B棟',completionDate:'2025/01/01'}]);
+ assert.equal((await save(OWNER_UID)).code,409);
+ for(const uid of ['A','B']){
+  const result=await call(uid,{method:'GET',query:{community:'master'}});
+  assert.equal(result.value.canManageCommunityMaster,false);
+  assert.deepEqual(result.value.communityMaster,[saved.value.entry]);
+ }
+ assert.equal((await call(OWNER_UID,{method:'GET',query:{community:'master'}})).value.canManageCommunityMaster,true);
 });
 test('community defaults API stores only account-scoped community fields and supports updating the same name',async()=>{
  const db=database(),service=createSurveyService(db);
