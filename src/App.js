@@ -18,6 +18,7 @@ import QuickNotes from "./pages/QuickNotes";
 import Cases from "./pages/Cases";
 import Topics from "./pages/Topics";
 import Properties from "./pages/Properties";
+import GuishanMarketCatalog, { PropertyCatalogNav } from "./pages/GuishanMarketCatalog";
 import Needs from "./pages/Needs";
 import Settings from "./pages/Settings";
 import CalendarPage from "./pages/Calendar";
@@ -166,7 +167,8 @@ function AppRoutes() {
       <Route path="/rentals/:rentalId" element={<RentalDetail />} />
       <Route path="/quicknotes" element={<QuickNotes />} />
       <Route path="/cases" element={<Cases />} />
-      <Route path="/properties" element={<Properties />} />
+      <Route path="/properties" element={<><PropertyCatalogNav /><Properties /></>} />
+      <Route path="/properties/market-catalog" element={<GuishanMarketCatalog importEnabled />} />
       <Route path="/property-audit" element={<Suspense fallback={<main>載入物件核對表…</main>}><PropertyAudit /></Suspense>} />
       <Route path="/property-survey" element={<Suspense fallback={<main>載入物調工具…</main>}><PropertySurvey /></Suspense>} />
       <Route path="/needs" element={<Needs />} />
