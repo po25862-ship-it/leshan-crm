@@ -1,6 +1,11 @@
-const { createHash } = require('node:crypto');
+const { createHash, timingSafeEqual } = require('node:crypto');
+const { gzipSync, gunzipSync } = require('node:zlib');
 const { ensureFirebaseAdmin, requireFirebaseUser } = require('./_lib/market-auth');
 const { PUBLISHER_UID } = require('./_lib/market-case-model');
+const { fetchSnapshot } = require('./_lib/guishan-catalog-source');
+
+const autoCheckInterval = 5 * 60 * 1000;
+const maxUncompressedBytes = 5_000_000;
 
 const sourceHosts = {
   rent: { '591': 'rent.591.com.tw' },
@@ -77,16 +82,80 @@ function prepareCatalog(body) {
   const keys = new Set(listings.map(({ key }) => key));
   if (keys.size !== listings.length) throw fail(400, '檔案有重複刊登編號，請核對後重新匯入。');
   const recordsJson = JSON.stringify(listings);
-  if (Buffer.byteLength(recordsJson, 'utf8') > 850_000) {
+  if (Buffer.byteLength(recordsJson, 'utf8') > maxUncompressedBytes) {
+    throw fail(413, '這批資料超過匯入上限。');
+  }
+  const recordsGzip = gzipSync(recordsJson);
+  if (recordsGzip.length > 850_000) {
     throw fail(413, '這批資料超過匯入上限。');
   }
   return {
-    snapshotAt, recordsJson, count: listings.length,
+    snapshotAt, recordsGzip, count: listings.length,
     checksum: createHash('sha256').update(recordsJson).digest('hex'),
   };
 }
 
-function createHandler({ authenticate = requireFirebaseUser, getDb = () => ensureFirebaseAdmin().firestore } = {}) {
+async function saveSnapshot(db, doc, next, importedBy, automatic = false) {
+  return db.runTransaction(async (transaction) => {
+    const current = (await transaction.get(doc)).data();
+    if (current?.snapshotAt > next.snapshotAt) {
+      if (automatic) return false;
+      throw fail(409, '系統已有更新的批次。');
+    }
+    if (current?.snapshotAt === next.snapshotAt) {
+      if (current.checksum === next.checksum) return false;
+      throw fail(409, '相同擷取時間已有一份內容不同的批次，請核對來源。');
+    }
+    transaction.set(doc, { ...next, importedBy, importedAt: new Date() });
+    return true;
+  });
+}
+
+function readProperties(current) {
+  if (!current) return [];
+  if (current.recordsGzip) {
+    return JSON.parse(gunzipSync(current.recordsGzip, { maxOutputLength: maxUncompressedBytes }).toString('utf8'));
+  }
+  return JSON.parse(current.recordsJson);
+}
+
+async function refreshCatalog(db, doc, meta, token, source) {
+  const checked = (await meta.get()).data() || {};
+  if (!token || Date.now() - (checked.lastAttemptAt || 0) < autoCheckInterval) return checked;
+  const lastAttemptAt = Date.now();
+  const claimed = await db.runTransaction(async (transaction) => {
+    const previous = (await transaction.get(meta)).data() || {};
+    if (lastAttemptAt - (previous.lastAttemptAt || 0) < autoCheckInterval) return false;
+    transaction.set(meta, { lastAttemptAt }, { merge: true });
+    return true;
+  });
+  if (!claimed) return (await meta.get()).data() || {};
+
+  let result;
+  try {
+    const next = prepareCatalog(await source(token));
+    const imported = await saveSnapshot(db, doc, next, 'scheduled-guishan-source', true);
+    result = { lastAttemptAt, lastSuccessAt: Date.now(), outcome: 'ok', imported };
+    console.info('guishan_catalog_sync', { imported, count: next.count, snapshotAt: next.snapshotAt });
+  } catch (error) {
+    result = { lastAttemptAt, outcome: 'error', imported: false };
+    console.warn('guishan_catalog_sync_failed', { status: error.statusCode, reason: error.name === 'Error' && /^catalog_[a-z\d_]+$/.test(error.message) ? error.message : error.name });
+  }
+  await meta.set(result, { merge: true });
+  return { ...checked, ...result };
+}
+
+function matchesCron(request, secret) {
+  if (request.method !== 'GET' || !secret || typeof request.headers?.authorization !== 'string') return false;
+  const provided = Buffer.from(request.headers.authorization);
+  const expected = Buffer.from(`Bearer ${secret}`);
+  return provided.length === expected.length && timingSafeEqual(provided, expected);
+}
+
+function createHandler({
+  authenticate = requireFirebaseUser, getDb = () => ensureFirebaseAdmin().firestore,
+  source = fetchSnapshot, config = () => process.env,
+} = {}) {
   return async function handler(req, res) {
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -95,29 +164,28 @@ function createHandler({ authenticate = requireFirebaseUser, getDb = () => ensur
       return res.status(405).json({ error: '操作不支援。' });
     }
     try {
-      const user = await authenticate(req);
-      const canImport = user.uid === PUBLISHER_UID;
+      const env = config();
+      const scheduled = matchesCron(req, env.CRON_SECRET);
+      const user = scheduled ? null : await authenticate(req);
+      const canImport = user?.uid === PUBLISHER_UID;
       if (req.method === 'POST' && !canImport) throw fail(403, '僅主要負責人可以匯入。');
       const db = getDb();
       const doc = db.collection('marketCatalogs').doc('guishan');
       if (req.method === 'GET') {
+        const token = env.GUISHAN_CATALOG_SOURCE_TOKEN;
+        if (scheduled && !token) return res.status(503).json({ error: '自動同步尚未設定。' });
+        const meta = db.collection('marketCatalogs').doc('guishan-sync');
+        const sync = token ? await refreshCatalog(db, doc, meta, token, source) : {};
+        if (scheduled) return res.status(sync.outcome === 'error' ? 502 : 200).json({ imported: sync.imported === true });
         const current = (await doc.get()).data();
         return res.status(200).json({
           canImport, snapshotAt: current?.snapshotAt || null,
-          properties: current ? JSON.parse(current.recordsJson) : [],
+          properties: readProperties(current),
+          autoSync: token ? { lastSuccessAt: sync.lastSuccessAt || null, outcome: sync.outcome || null } : null,
         });
       }
       const next = prepareCatalog(req.body);
-      const imported = await db.runTransaction(async (transaction) => {
-        const current = (await transaction.get(doc)).data();
-        if (current?.snapshotAt > next.snapshotAt) throw fail(409, '系統已有更新的批次。');
-        if (current?.snapshotAt === next.snapshotAt) {
-          if (current.checksum === next.checksum) return false;
-          throw fail(409, '相同擷取時間已有一份內容不同的批次，請核對來源。');
-        }
-        transaction.set(doc, { ...next, importedBy: user.uid, importedAt: new Date() });
-        return true;
-      });
+      const imported = await saveSnapshot(db, doc, next, user.uid);
       return res.status(200).json({ imported, count: next.count, snapshotAt: next.snapshotAt });
     } catch (error) {
       const status = error.statusCode || 500;

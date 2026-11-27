@@ -10,6 +10,7 @@ const taipeiTime = new Intl.DateTimeFormat('zh-TW', {
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 });
 const pageSize = 25;
+const refreshInterval = 5 * 60 * 1000;
 
 export function PropertyCatalogNav() {
   return <nav className="guishan-property-nav" aria-label="物件管理分頁">
@@ -87,8 +88,20 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    load(controller.signal);
-    return () => controller.abort();
+    let refreshing = false;
+    const refreshIfVisible = async () => {
+      if (document.hidden || refreshing) return;
+      refreshing = true;
+      try { await load(controller.signal); } finally { refreshing = false; }
+    };
+    refreshIfVisible();
+    const timer = window.setInterval(refreshIfVisible, refreshInterval);
+    document.addEventListener('visibilitychange', refreshIfVisible);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshIfVisible);
+    };
   }, [load]);
 
   const listings = catalog?.properties || [];
@@ -157,6 +170,8 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
       <div>
         <h1 id="guishan-catalog-title">龜山市場巡查</h1>
         <p>{catalog?.snapshotAt ? `巡查快照 ${taipeiTime.format(new Date(catalog.snapshotAt))}` : '591 屋主租售與四家仲介售屋巡查'}</p>
+        {catalog?.autoSync?.lastSuccessAt && <p>最近自動查核 {taipeiTime.format(new Date(catalog.autoSync.lastSuccessAt))}</p>}
+        {catalog?.autoSync?.outcome === 'error' && <p role="status">來源暫時無法同步，保留上次成功取得的快照。</p>}
       </div>
       <button type="button" className="btn ghost" disabled={loading || saving} onClick={() => load()}>重新整理</button>
     </header>

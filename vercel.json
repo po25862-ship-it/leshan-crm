@@ -1,4 +1,10 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "node --test scripts/property-survey.test.cjs && CI=true npm test -- --watchAll=false --runInBand --testPathPattern='PropertySurvey|useSurveySalesDefaults|Buyers.test|BuyerActivityLog.test' && node scripts/property-survey-import.cjs && npm run build"
+  "buildCommand": "node --test scripts/property-survey.test.cjs && CI=true npm test -- --watchAll=false --runInBand --testPathPattern='PropertySurvey|useSurveySalesDefaults|Buyers.test|BuyerActivityLog.test' && node scripts/property-survey-import.cjs && npm run build",
+  "crons": [
+    {
+      "path": "/api/market-catalog",
+      "schedule": "0 16 * * *"
+    }
+  ]
 }
