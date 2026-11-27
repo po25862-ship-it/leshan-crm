@@ -119,13 +119,14 @@ function readProperties(current) {
   return JSON.parse(current.recordsJson);
 }
 
-async function refreshCatalog(db, doc, meta, token, source) {
+async function refreshCatalog(db, doc, meta, credentials, source, notified) {
+  const interval = notified ? 1000 : autoCheckInterval;
   const checked = (await meta.get()).data() || {};
-  if (!token || Date.now() - (checked.lastAttemptAt || 0) < autoCheckInterval) return checked;
+  if (Date.now() - (checked.lastAttemptAt || 0) < interval) return checked;
   const lastAttemptAt = Date.now();
   const claimed = await db.runTransaction(async (transaction) => {
     const previous = (await transaction.get(meta)).data() || {};
-    if (lastAttemptAt - (previous.lastAttemptAt || 0) < autoCheckInterval) return false;
+    if (lastAttemptAt - (previous.lastAttemptAt || 0) < interval) return false;
     transaction.set(meta, { lastAttemptAt }, { merge: true });
     return true;
   });
@@ -133,7 +134,7 @@ async function refreshCatalog(db, doc, meta, token, source) {
 
   let result;
   try {
-    const next = prepareCatalog(await source(token));
+    const next = prepareCatalog(await source(credentials));
     const imported = await saveSnapshot(db, doc, next, 'scheduled-guishan-source', true);
     result = { lastAttemptAt, lastSuccessAt: Date.now(), outcome: 'ok', imported };
     console.info('guishan_catalog_sync', { imported, count: next.count, snapshotAt: next.snapshotAt });
@@ -141,8 +142,12 @@ async function refreshCatalog(db, doc, meta, token, source) {
     result = { lastAttemptAt, outcome: 'error', imported: false };
     console.warn('guishan_catalog_sync_failed', { status: error.statusCode, reason: error.name === 'Error' && /^catalog_[a-z\d_]+$/.test(error.message) ? error.message : error.name });
   }
-  await meta.set(result, { merge: true });
-  return { ...checked, ...result };
+  return db.runTransaction(async (transaction) => {
+    const latest = (await transaction.get(meta)).data() || {};
+    if (latest.lastAttemptAt !== lastAttemptAt) return latest;
+    transaction.set(meta, result, { merge: true });
+    return { ...latest, ...result };
+  });
 }
 
 function matchesCron(request, secret) {
@@ -165,23 +170,25 @@ function createHandler({
     }
     try {
       const env = config();
-      const scheduled = matchesCron(req, env.CRON_SECRET);
-      const user = scheduled ? null : await authenticate(req);
+      const notified = matchesCron(req, env.GUISHAN_CATALOG_NOTIFY_SECRET);
+      const unattended = notified || matchesCron(req, env.CRON_SECRET);
+      const user = unattended ? null : await authenticate(req);
       const canImport = user?.uid === PUBLISHER_UID;
       if (req.method === 'POST' && !canImport) throw fail(403, '僅主要負責人可以匯入。');
       const db = getDb();
       const doc = db.collection('marketCatalogs').doc('guishan');
       if (req.method === 'GET') {
-        const token = env.GUISHAN_CATALOG_SOURCE_TOKEN;
-        if (scheduled && !token) return res.status(503).json({ error: '自動同步尚未設定。' });
+        const credentials = { siteToken: env.GUISHAN_CATALOG_SOURCE_TOKEN, readSecret: env.GUISHAN_CATALOG_READ_SECRET };
+        const syncEnabled = Boolean(credentials.siteToken && credentials.readSecret);
+        if (unattended && !syncEnabled) return res.status(503).json({ error: '自動同步尚未設定。' });
         const meta = db.collection('marketCatalogs').doc('guishan-sync');
-        const sync = token ? await refreshCatalog(db, doc, meta, token, source) : {};
-        if (scheduled) return res.status(sync.outcome === 'error' ? 502 : 200).json({ imported: sync.imported === true });
+        const sync = syncEnabled ? await refreshCatalog(db, doc, meta, credentials, source, notified) : {};
+        if (unattended) return res.status(sync.outcome === 'error' ? 502 : 200).json({ imported: sync.imported === true });
         const current = (await doc.get()).data();
         return res.status(200).json({
           canImport, snapshotAt: current?.snapshotAt || null,
           properties: readProperties(current),
-          autoSync: token ? { lastSuccessAt: sync.lastSuccessAt || null, outcome: sync.outcome || null } : null,
+          autoSync: syncEnabled ? { lastSuccessAt: sync.lastSuccessAt || null, outcome: sync.outcome || null } : null,
         });
       }
       const next = prepareCatalog(req.body);

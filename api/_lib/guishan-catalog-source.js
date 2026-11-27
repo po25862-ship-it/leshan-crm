@@ -1,27 +1,16 @@
-const { parse } = require('parse5');
-
-const catalogUrl = 'https://guishan-listing-catalog.po25862.chatgpt.site/';
+const catalogUrl = 'https://guishan-listing-catalog.po25862.chatgpt.site/api/catalog';
 const maxBytes = 8_000_000;
 
-function embeddedSnapshot(html) {
-  const nodes = [parse(html, { scriptingEnabled: false })];
-  while (nodes.length) {
-    const node = nodes.pop();
-    if (node.tagName === 'script' && node.attrs.some(({ name, value }) => name === 'id' && value === 'catalog-data')) {
-      const content = node.childNodes.map(({ value }) => value).join('');
-      return JSON.parse(content);
-    }
-    if (node.childNodes) nodes.push(...node.childNodes);
-  }
-  throw new Error('catalog_snapshot_not_found');
-}
-
-async function fetchSnapshot(token, request = fetch) {
+async function fetchSnapshot({ siteToken, readSecret }, request = fetch) {
   const response = await request(catalogUrl, {
     redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(8_000),
-    headers: { Accept: 'text/html', 'OAI-Sites-Authorization': `Bearer ${token}` },
+    headers: {
+      Accept: 'application/json',
+      'OAI-Sites-Authorization': `Bearer ${siteToken}`,
+      'X-Guishan-Read': readSecret,
+    },
   });
-  if (!response.ok || !response.headers.get('content-type')?.includes('text/html') || !response.body) {
+  if (!response.ok || !response.headers.get('content-type')?.includes('application/json') || !response.body) {
     throw new Error(`catalog_source_http_${response.status}`);
   }
   const reader = response.body.getReader();
@@ -41,7 +30,7 @@ async function fetchSnapshot(token, request = fetch) {
   } finally {
     reader.releaseLock();
   }
-  return embeddedSnapshot(Buffer.concat(chunks, size).toString('utf8'));
+  return JSON.parse(Buffer.concat(chunks, size).toString('utf8'));
 }
 
-module.exports = { fetchSnapshot, embeddedSnapshot };
+module.exports = { fetchSnapshot };
