@@ -99,15 +99,21 @@ test('only the rental feed is used for rentals and incompatible individual-room 
   assert.equal((await engine.candidates(lease, async () => null)).status, 'unavailable');
 });
 
-test('readers use the published two-year files and filter the rental feed without leaking listings to the data host', async () => {
+test('sale and presale load every archive year from the matching district without leaking listings to the data host', async () => {
   const calls = [];
   const files = {
     'official-index.json': {
-      publishedDate: '2026-11-21', yearFiles: { '龜山區-sale-2026.json': {}, '龜山區-sale-2025.json': {}, '龜山區-sale-2024.json': {} },
+      publishedDate: '2026-11-21', yearFiles: {
+        '龜山區-sale-2026.json': {}, '龜山區-sale-2025.json': {}, '龜山區-sale-2012.json': {},
+        '龜山區-presale-2026.json': {}, '龜山區-presale-2012.json': {}, '林口區-presale-2026.json': {},
+      },
       rentIndex: { file: 'official-exact-rents.json' },
     },
     '龜山區-sale-2026.json': [{ kind: 'sale', district: '龜山區', ...transaction }],
     '龜山區-sale-2025.json': [{ kind: 'sale', district: '龜山區', ...transaction, date: '2025-08-15' }],
+    '龜山區-sale-2012.json': [{ kind: 'sale', district: '龜山區', ...transaction, date: '2012-08-15' }],
+    '龜山區-presale-2026.json': [{ kind: 'presale', district: '龜山區', ...transaction, project: '甲乙花園', building: 'A棟1號' }],
+    '龜山區-presale-2012.json': [{ kind: 'presale', district: '龜山區', ...transaction, date: '2012-08-15', project: '', building: '' }],
     'official-exact-rents.json': [
       ['龜山區', transaction.address, '2026-08-15', 28000, '', '', 35, '整層住家', '2房2廳1衛'],
       ['林口區', '其他地區', '2026-08-15', 28000, '', '', 35, '整層住家', '2房2廳1衛'],
@@ -122,10 +128,73 @@ test('readers use the published two-year files and filter the rental feed withou
     assert.equal(Object.hasOwn(options.headers, 'Authorization'), false);
     return new Response(JSON.stringify(files[filename]), { headers: { 'Content-Type': 'application/json' } });
   });
-  const [sale, rent] = await Promise.all([load('sale'), load('rent')]);
-  assert.equal(sale.rows.length, 2);
+  const [sale, presale, rent] = await Promise.all([load('sale'), load('presale'), load('rent')]);
+  assert.deepEqual(sale.years, [2012, 2025, 2026]);
+  assert.equal(sale.rows.length, 3);
+  assert.deepEqual(presale.years, [2012, 2026]);
+  assert.equal(presale.rows[1].building, 'A棟1號');
+  assert.deepEqual(rent.years, [2025, 2026]);
   assert.equal(rent.rows.length, 1);
   assert.equal(rent.rows[0].price, 28000);
   assert.equal((await load('sale')).publishedDate, '2026-11-21');
   assert.equal(calls.filter((name) => name === 'official-index.json').length, 1);
+});
+
+test('presale history finds compatible units under the same project even when the listing has no registered-door match', async () => {
+  const engine = createGuishanMatcher(reference);
+  const presale = { ...transaction, date: '2021-09-15', project: '甲乙花園', building: 'A棟A2-08F號', address: '示範段105地號' };
+  const read = (kind) => kind === 'sale' ? transactions([])() : transactions([
+    presale,
+    { ...presale, date: '2021-10-11', building: 'A棟A2-09F號', floor: '九層' },
+    { ...presale, building: 'B棟B2-08F號', baths: 2 },
+    { ...presale, building: 'A棟A3-08F號', project: '甲乙花園2' },
+    { ...presale, building: 'A棟A4-08F號', special: true },
+  ])();
+  const reply = await engine.candidates(listing, read);
+  assert.equal(reply.status, 'no-match');
+  assert.equal(reply.presale.project, '甲乙花園');
+  assert.equal(reply.presale.level, 'floor');
+  assert.equal(reply.presale.total, 3);
+  assert.deepEqual(reply.presale.candidates.map(({ building, site }) => [building, site]), [['A棟A2-08F號', '示範段105地號']]);
+  assert.equal(Object.hasOwn(reply.presale.candidates[0], 'address'), false);
+  const nearby = await engine.candidates({ ...listing, title: '近【甲乙花園】兩房' }, read);
+  assert.equal(nearby.presale.status, 'project-unknown');
+});
+
+test('an older named sale without a published unit can be shown as project history without filling in a unit', async () => {
+  const engine = createGuishanMatcher();
+  const old = { ...transaction, date: '2015-08-15', project: '示範建案', building: '', address: '示範段', area: 41 };
+  const read = (kind) => kind === 'presale' ? transactions([old])() : null;
+  const reply = await engine.candidates({ ...listing, title: '示範建案兩房', floor: '' }, read);
+  assert.equal(reply.status, 'insufficient');
+  assert.equal(reply.presale.level, 'project');
+  assert.equal(reply.presale.candidates[0].date, '2015-08-15');
+  assert.equal(reply.presale.candidates[0].building, '');
+  assert.equal(reply.presale.candidates[0].site, '示範段');
+});
+
+test('archive reader exposes an unavailable year and picks up new archives automatically when the index changes', async (t) => {
+  let now = Date.parse('2026-11-21T00:00:00Z');
+  t.mock.method(Date, 'now', () => now);
+  const yearFiles = { '龜山區-presale-2015.json': {}, '龜山區-presale-2026.json': {} };
+  let missing = true;
+  let publishedDate = '2026-11-21';
+  const fetcher = async (url) => {
+    const name = decodeURIComponent(new URL(url).pathname.split('/').at(-1));
+    if (missing && name === '龜山區-presale-2015.json') return new Response('', { status: 503 });
+    const body = name === 'official-index.json' ? { publishedDate, yearFiles } :
+      [{ kind: 'presale', district: '龜山區', ...transaction, project: '甲乙花園' }];
+    return new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
+  };
+  const load = createRealPriceReader(fetcher);
+  const partial = await load('presale');
+  assert.deepEqual(partial.years, [2026]);
+  assert.deepEqual(partial.missingYears, [2015]);
+  missing = false;
+  now += 5 * 60 * 1000 + 1;
+  assert.deepEqual((await load('presale')).years, [2015, 2026]);
+  yearFiles['龜山區-presale-2027.json'] = {};
+  publishedDate = '2027-01-11';
+  now = Date.parse('2027-01-11T00:00:00Z');
+  assert.deepEqual((await load('presale')).years, [2015, 2026, 2027]);
 });

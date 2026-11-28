@@ -38,6 +38,24 @@ function translatedRents(rows, years) {
   });
 }
 
+function archiveFiles(index, kind) {
+  const pattern = kind === 'presale' ? /^龜山區-presale-(\d{4})\.json$/ : /^龜山區-sale-(\d{4})\.json$/;
+  return Object.keys(index.yearFiles || {}).flatMap((name) => {
+    const year = pattern.exec(name)?.[1];
+    return year ? [{ name, year: Number(year) }] : [];
+  }).sort((a, b) => a.year - b.year);
+}
+
+async function readArchive(filename, kind, fetcher) {
+  const file = await readJson(filename, fetcher);
+  if (!Array.isArray(file) || !file.length) throw new Error('real_price_archive_incomplete');
+  return file.flatMap((row) => {
+    if (row?.kind !== kind || row.district !== '龜山區' || row.special !== false) return [];
+    const { id, address, date, floor, type, use, area, price, parkingArea, rooms, halls, baths, project, building } = row;
+    return [{ id, address, date, floor, type, use, area, price, parkingArea, rooms, halls, baths, project, building }];
+  });
+}
+
 function createRealPriceReader(fetcher = fetch) {
   const cache = new Map();
 
@@ -46,9 +64,9 @@ function createRealPriceReader(fetcher = fetch) {
     if (current && current.expiresAt > Date.now()) return current.pending || Promise.resolve(current.data);
     const entry = { data: current?.data || null, expiresAt: Infinity };
     cache.set(key, entry);
-    entry.pending = Promise.resolve().then(read).then((data) => {
+    entry.pending = Promise.resolve().then(() => read(entry.data)).then((data) => {
       entry.data = data;
-      entry.expiresAt = Date.now() + refreshAfter;
+      entry.expiresAt = Date.now() + (data?.missingYears?.length ? retryAfter : refreshAfter);
       return data;
     }).catch(() => {
       entry.expiresAt = Date.now() + retryAfter;
@@ -59,25 +77,44 @@ function createRealPriceReader(fetcher = fetch) {
   }
 
   return function loadGuishanRealPrice(kind) {
-    return cached(kind, async () => {
+    return cached(kind, async (previous) => {
       const index = await cached('index', () => readJson('official-index.json', fetcher));
       if (!index || index.stale || !/^\d{4}-\d{2}-\d{2}$/.test(index.publishedDate)) throw new Error('real_price_index_unavailable');
-      const saleFiles = Object.keys(index.yearFiles || {}).filter((key) => /^龜山區-sale-\d{4}\.json$/.test(key)).sort().reverse().slice(0, 2);
-      const years = saleFiles.map((filename) => Number(filename.slice(-9, -5)));
-      if (!years.length) throw new Error('real_price_years_unavailable');
-      let rows;
+      const archive = archiveFiles(index, kind);
+      if (!archive.length) throw new Error('real_price_years_unavailable');
+      const source = { publishedDate: index.publishedDate, scope: 'district', stale: false };
+      const version = JSON.stringify([index.version, index.publishedDate,
+        kind === 'rent' ? [index.rentIndex, ...archive.slice(-2)] : archive.map(({ name }) => [name, index.yearFiles[name]])]);
+      if (previous?.version === version && !previous.missingYears?.length) {
+        return previous.stale ? { ...previous, stale: false } : previous;
+      }
       if (kind === 'rent') {
         const filename = 'official-exact-rents.json';
         if (index.rentIndex?.file !== filename) throw new Error('rental_feed_unavailable');
         const rentFile = await readJson(filename, fetcher);
-        rows = translatedRents(rentFile, years);
-      } else {
-        const files = await Promise.all(saleFiles.map((filename) => readJson(filename, fetcher)));
-        if (files.some((file) => !Array.isArray(file) || !file.length)) throw new Error('sale_feed_incomplete');
-        rows = files.flat().filter((row) => row?.kind === 'sale' && row.district === '龜山區' && row.special === false);
+        const years = archive.slice(-2).map(({ year }) => year);
+        if (!Array.isArray(rentFile)) throw new Error('rental_feed_unavailable');
+        const rows = translatedRents(rentFile, years);
+        if (!rows.length) throw new Error('real_price_feed_empty');
+        return { ...source, rows, years, version };
       }
-      if (!rows.length) throw new Error('real_price_feed_empty');
-      return { rows, years, publishedDate: index.publishedDate, scope: 'district', stale: false };
+
+      const results = await Promise.allSettled(archive.map(({ name }) => readArchive(name, kind, fetcher)));
+      const years = [];
+      const missingYears = [];
+      const rows = [];
+      for (const [i, result] of results.entries()) {
+        if (result.status === 'fulfilled') {
+          years.push(archive[i].year);
+          rows.push(...result.value);
+        } else {
+          missingYears.push(archive[i].year);
+        }
+      }
+      if (!years.length || (missingYears.length && previous?.years.length && !previous.missingYears?.length)) {
+        throw new Error('real_price_archive_incomplete');
+      }
+      return { ...source, rows, years, missingYears, version };
     });
   };
 }

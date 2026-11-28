@@ -131,6 +131,8 @@
 .guishan-doorplates h2 { margin: 0 0 .25rem; font-size: 1rem; }
 .guishan-doorplates p { margin: .45rem 0; }
 .guishan-doorplates-meta { color: #465e73; font-size: .88rem; }
+.guishan-presales { margin-top: .9rem; padding-top: .7rem; border-top: 1px solid #d7e3ef; }
+.guishan-presales h3 { margin: 0 0 .25rem; font-size: .95rem; }
 .guishan-candidates { display: grid; gap: .65rem; padding: 0; list-style: none; }
 .guishan-candidates > li { padding: .7rem .8rem; border: 1px solid #d7e3ef; border-radius: .4rem; background: #fff; }
 .guishan-candidates ul { display: flex; flex-wrap: wrap; gap: .35rem; padding: 0; list-style: none; }

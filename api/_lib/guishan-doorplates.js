@@ -56,6 +56,26 @@ function fieldsOfLayout(value) {
   };
 }
 
+function transactionLayout(row) {
+  const layout = fieldsOfLayout(row.layout);
+  for (const key of layoutFields) {
+    if (isKnownNumber(row[key]) && row[key] >= 0) layout[key] = row[key];
+  }
+  return layout;
+}
+
+function compatibleLayout(listing, transaction) {
+  return layoutFields.every((key) => listing[key] == null || transaction[key] == null || listing[key] === transaction[key]);
+}
+
+function compareArea(row, area, netArea, tolerance) {
+  const parkingArea = isKnownNumber(row.parkingArea) && row.parkingArea > 0 ? row.parkingArea : null;
+  const listed = !isKnownNumber(row.area) || (netArea && parkingArea == null) ? null : row.area - (netArea ? parkingArea : 0);
+  const comparable = listed > 0 ? listed : null;
+  const gap = area != null && comparable != null ? Math.abs(area - comparable) : null;
+  return { comparableArea: comparable, gap, close: gap != null && gap <= Math.max(.35, area * tolerance) };
+}
+
 function communityName(value) {
   const literal = String(value || '').trim()
     .replace(/\s*[（(](?:內文所述|刊登所述|原文所述|刊登標示|來源標示|屋主提供|案名所述)[）)]$/u, '').trim();
@@ -72,7 +92,7 @@ function roomType(value) {
 }
 
 function saleUse(value) {
-  if (/辦公|事務所|商辦/.test(value)) return 'office';
+  if (/辦公|事務所|商辦|廠辦/.test(value)) return 'office';
   if (/店面|店舖|店鋪/.test(value)) return 'shop';
   if (/住家|住宅|電梯大樓|華廈|公寓|透天|別墅|套房/.test(value)) return 'home';
   return '';
@@ -123,12 +143,18 @@ function layoutLabel(layout) {
     .filter(([value]) => isKnownNumber(value)).map(([value, unit]) => `${value}${unit}`).join('');
 }
 
+function sourceLabel(data) {
+  return { years: data.years || [], missingYears: data.missingYears || [], publishedDate: data.publishedDate || '',
+    scope: data.scope, stale: Boolean(data.stale) };
+}
+
 function createGuishanMatcher(snapshot) {
   const regions = snapshot?.regions || fallbackRegions;
   const entries = new Map(Object.entries(snapshot?.communities || {}).filter(([, entry]) => entry.district === guishan));
   const knownDoors = snapshot?.doors || {};
   const aliases = new Map();
   const indexedDeals = new WeakMap();
+  const indexedPresales = new WeakMap();
 
   function addAlias(value, ids) {
     const key = nameKey(value);
@@ -181,10 +207,7 @@ function createGuishanMatcher(snapshot) {
       const moveFloor = singleFloor(row.floor);
       if (where.floor != null && moveFloor != null && where.floor !== moveFloor) continue;
       const floor = where.floor ?? moveFloor;
-      const layout = fieldsOfLayout(row.layout);
-      for (const key of layoutFields) {
-        if (isKnownNumber(row[key]) && row[key] >= 0) layout[key] = row[key];
-      }
+      const layout = transactionLayout(row);
       const communityId = lookupDoor(where.base);
       const record = { row, where, floor, layout, communityId };
       if (!roads.has(where.road)) roads.set(where.road, []);
@@ -199,19 +222,11 @@ function createGuishanMatcher(snapshot) {
     return index;
   }
 
-  async function candidates(listing, readRealPrice) {
-    const where = catalogAddress(listing.address, regions);
-    const community = classify(listing, where);
-    const kind = listing.kind === 'rent' ? 'rent' : 'sale';
-    const publishedFloor = singleFloor(listing.floor);
-    const floor = where.floor ?? publishedFloor;
-    const layout = fieldsOfLayout(listing.layout);
-    const area = isKnownNumber(listing.area) && listing.area > 0 ? listing.area : null;
+  async function registeredCandidates(listing, facts, readRealPrice) {
+    const { where, community, kind, publishedFloor, floor, layout, area, netArea, declaredUse } = facts;
     const hasCommunity = community.status === 'matched';
     const nearBuilding = Boolean(where.base || hasCommunity);
     const leaseType = kind === 'rent' ? roomType(listing.layout) || roomType(listing.title) : '';
-    const declaredUse = kind === 'sale' ? saleUse(`${listing.layout} ${listing.floor}`) : '';
-    const netArea = kind === 'sale' && /(?:扣除|扣掉|未含|不含|扣)車位|扣車/.test(listing.areaText || '');
     const empty = (status) => ({ status, kind, community, candidates: [], total: 0 });
 
     if (community.status === 'conflict' || where.ambiguous ||
@@ -242,12 +257,9 @@ function createGuishanMatcher(snapshot) {
       if (leaseType && roomType(row.type) && leaseType !== roomType(row.type)) continue;
       const registeredUse = declaredUse ? saleUse(`${row.use || ''} ${row.type || ''}`) : '';
       if (registeredUse && declaredUse !== registeredUse) continue;
-      if (layoutFields.some((key) => layout[key] != null && deal.layout[key] != null && layout[key] !== deal.layout[key])) continue;
+      if (!compatibleLayout(layout, deal.layout)) continue;
 
-      const parking = isKnownNumber(row.parkingArea) && row.parkingArea > 0 ? row.parkingArea : null;
-      const comparableArea = !isKnownNumber(row.area) || (netArea && parking == null) ? null : row.area - (netArea ? parking : 0);
-      const gap = area != null && comparableArea > 0 ? Math.abs(area - comparableArea) : null;
-      const areaMatch = gap != null && gap <= Math.max(.35, area * (kind === 'rent' ? .04 : .03));
+      const { comparableArea, gap, close: areaMatch } = compareArea(row, area, netArea, kind === 'rent' ? .04 : .03);
       if (gap != null && !areaMatch) continue;
       const sameRooms = layout.rooms != null && layout.rooms === deal.layout.rooms;
       const sameHalls = layout.halls != null && layout.halls === deal.layout.halls;
@@ -270,7 +282,7 @@ function createGuishanMatcher(snapshot) {
       matches.set(key, {
         key, score, address: buildingOnly ? buildingAddress(row.address, deal.where) : row.address,
         date: row.date, floor: buildingOnly ? '' : floorLabel(deal.floor),
-        area: comparableArea > 0 ? comparableArea : null, areaBasis: netArea ? '扣車坪數' : '登錄坪數',
+        area: comparableArea, areaBasis: netArea ? '扣車坪數' : '登錄坪數',
         layout: layoutLabel(deal.layout), price: isKnownNumber(row.price) && row.price > 0 ? row.price : null, reasons,
       });
     }
@@ -279,9 +291,120 @@ function createGuishanMatcher(snapshot) {
     return {
       ...empty(ranked.length ? 'found' : 'no-match'), total: ranked.length,
       ...(ranked.length ? { level: found.size ? 'unit' : 'building' } : {}),
-      source: { years: data.years || [], publishedDate: data.publishedDate || '', scope: data.scope, stale: Boolean(data.stale) },
+      source: sourceLabel(data),
       candidates: ranked.slice(0, maxCandidates).map(({ score, ...visible }) => visible),
     };
+  }
+
+  function byProject(data) {
+    if (indexedPresales.has(data)) return indexedPresales.get(data);
+    const projects = new Map();
+    const aliasesForTitles = new Map();
+    const byCommunity = new Map();
+    for (const row of data.rows) {
+      const project = communityName(row.project);
+      if (!project || row.special === true || !validDate.test(row.date || '')) continue;
+      const key = nameKey(project);
+      if (!projects.has(key)) {
+        projects.set(key, []);
+        aliasesForTitles.set(key, [key]);
+        const ids = aliases.get(key);
+        if (ids?.size === 1) {
+          const [id] = ids;
+          if (!byCommunity.has(id)) byCommunity.set(id, new Set());
+          byCommunity.get(id).add(key);
+        }
+      }
+      projects.get(key).push({ row, project, floor: singleFloor(row.floor), layout: transactionLayout(row) });
+    }
+    const index = { projects, aliasesForTitles, byCommunity };
+    indexedPresales.set(data, index);
+    return index;
+  }
+
+  function identifyProject(listing, community, index) {
+    const declared = nameKey(communityName(listing.community));
+    if (community.status === 'listed' && index.projects.has(declared)) return { key: declared };
+    if (community.status === 'matched') {
+      const possible = index.byCommunity.get(community.key) || new Set();
+      if (possible.has(declared)) return { key: declared };
+      if (possible.size === 1) return { key: [...possible][0] };
+      if (possible.size > 1) {
+        const fromTitle = [...guessFromTitle(listing.title, index.aliasesForTitles)].filter((key) => possible.has(key));
+        if (fromTitle.length === 1) return { key: fromTitle[0] };
+        return { status: 'ambiguous-project' };
+      }
+    }
+    if (community.status !== 'unknown') return { status: 'no-project-history' };
+    const titles = guessFromTitle(listing.title, index.aliasesForTitles);
+    if (titles.size === 1) return { key: [...titles][0] };
+    return { status: titles.size ? 'ambiguous-project' : 'project-unknown' };
+  }
+
+  async function presaleCandidates(listing, facts, readRealPrice) {
+    const { where, community, publishedFloor, layout, area, netArea, declaredUse } = facts;
+    const empty = (status) => ({ status, candidates: [], total: 0 });
+    if (community.status === 'conflict') return empty('conflict');
+    const data = await readRealPrice('presale');
+    if (!data) return empty('unavailable');
+    const source = sourceLabel(data);
+    const index = byProject(data);
+    const { key, status } = identifyProject(listing, community, index);
+    if (!key) return { ...empty(status), source };
+
+    const floor = where.floor != null && publishedFloor != null && where.floor !== publishedFloor ? null : facts.floor;
+    const records = index.projects.get(key);
+    const found = new Map();
+    for (const deal of records) {
+      const { row } = deal;
+      const use = saleUse(`${row.use || ''} ${row.type || ''}`);
+      const compatible = (!declaredUse || !use || declaredUse === use) && compatibleLayout(layout, deal.layout);
+      const { comparableArea, gap, close } = compareArea(row, area, netArea, .03);
+      const sameFloor = floor != null && floor === deal.floor;
+      const comparable = compatible && close;
+      const rank = comparable ? (sameFloor ? 2 : 1) : 0;
+      const matchingLayout = compatible && layout.rooms != null && layout.rooms === deal.layout.rooms;
+      const building = typeof row.building === 'string' ? row.building.trim().slice(0, 80) : '';
+      const transactionKey = building ? `${nameKey(building)}|${deal.floor ?? ''}` :
+        (row.id || [row.date, row.address, row.area, row.price].join('|'));
+      const score = Number(matchingLayout) + Number(sameFloor) + (comparable ? 1 - gap / area : 0);
+      const previous = found.get(transactionKey);
+      if (previous && (previous.rank > rank || (previous.rank === rank &&
+        (previous.score > score || (previous.score === score && previous.date >= row.date))))) continue;
+      const reasons = ['同建案'];
+      if (sameFloor) reasons.push('同樓層');
+      if (comparable) reasons.push(`${netArea ? '扣車' : ''}坪數差 ${Number(gap.toFixed(2))} 坪`);
+      if (matchingLayout) reasons.push(`同 ${layout.rooms} 房`);
+      found.set(transactionKey, {
+        key: transactionKey, rank, score, building, date: row.date, floor: floorLabel(deal.floor),
+        site: typeof row.address === 'string' ? row.address.slice(0, 180) : '',
+        layout: layoutLabel(deal.layout), area: comparableArea ?? (isKnownNumber(row.area) && row.area > 0 ? row.area : null),
+        areaBasis: netArea && comparableArea !== null ? '扣車坪數' : '登錄坪數',
+        price: isKnownNumber(row.price) && row.price > 0 ? row.price : null, reasons,
+      });
+    }
+    const ranked = [...found.values()].sort((a, b) => b.rank - a.rank || b.score - a.score || b.date.localeCompare(a.date));
+    const rank = ranked[0]?.rank ?? 0;
+    return { status: 'found', project: records[0].project, total: records.length, source,
+      level: ['project', 'similar', 'floor'][rank],
+      candidates: ranked.filter((record) => record.rank === rank).slice(0, maxCandidates).map(({ rank: _, score, ...visible }) => visible),
+    };
+  }
+
+  async function candidates(listing, readRealPrice) {
+    const where = catalogAddress(listing.address, regions);
+    const publishedFloor = singleFloor(listing.floor);
+    const kind = listing.kind === 'rent' ? 'rent' : 'sale';
+    const facts = {
+      where, kind, publishedFloor, floor: where.floor ?? publishedFloor, community: classify(listing, where),
+      layout: fieldsOfLayout(listing.layout), area: isKnownNumber(listing.area) && listing.area > 0 ? listing.area : null,
+      declaredUse: kind === 'sale' ? saleUse(`${listing.layout} ${listing.floor}`) : '',
+      netArea: kind === 'sale' && /(?:扣除|扣掉|未含|不含|扣)車位|扣車/.test(listing.areaText || ''),
+    };
+    const registered = registeredCandidates(listing, facts, readRealPrice);
+    if (kind === 'rent') return registered;
+    const [result, presale] = await Promise.all([registered, presaleCandidates(listing, facts, readRealPrice)]);
+    return { ...result, presale };
   }
 
   return { classify, candidates };

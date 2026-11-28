@@ -19,6 +19,18 @@ const comparisonMessages = {
   unavailable: '這類實價資料暫時無法取得，稍後可重新查核。',
   'no-match': '這批實價資料裡沒有找到符合條件的門牌。',
 };
+const presaleMessages = {
+  conflict: '刊登的社區或地址線索有衝突，需先核對建案。',
+  unavailable: '預售屋實價資料暫時無法取得。',
+  'no-project-history': '目前的公開紀錄中，沒有找到能對應這個社區的預售建案。',
+  'project-unknown': '刊登資料裡沒有可比對的預售建案線索。',
+  'ambiguous-project': '目前線索對應到多個預售建案，需先核對建案名稱。',
+};
+const presaleLevels = {
+  floor: '優先顯示同樓層、坪數相近的紀錄。',
+  similar: '顯示坪數相近的預售紀錄，供棟戶核對。',
+  project: '顯示同建案的歷史成交，供價格參考。',
+};
 const officialRealPriceUrl = 'https://lvr.land.moi.gov.tw/jsp/index.jsp';
 
 export function PropertyCatalogNav() {
@@ -61,6 +73,43 @@ function searchText(value) {
   return String(value || '').normalize('NFKC').replace(/臺/g, '台').toLocaleLowerCase();
 }
 
+function RealPriceSource({ source, label }) {
+  if (!source) return null;
+  const years = [...(source.years || [])].sort((a, b) => a - b);
+  const first = years[0];
+  const last = years[years.length - 1];
+  const period = years.length > 2 ? `${first}–${last}` : years.join('、');
+  return <p className="guishan-doorplates-meta">
+    {label}
+    {period && ` · ${period} 年`}
+    {source.publishedDate && ` · 資料發布 ${source.publishedDate}`}
+    {source.stale && ' · 沿用上次資料'}
+    {!!source.missingYears?.length && ` · 暫缺 ${source.missingYears.join('、')} 年`}
+  </p>;
+}
+
+function PresaleComparison({ result }) {
+  if (!result) return null;
+  return <section className="guishan-presales" aria-label="預售屋成交紀錄">
+    <h3>預售屋成交紀錄</h3>
+    <RealPriceSource source={result.source} label="龜山區預售屋實價" />
+    {result.status === 'found' ? <>
+      <p><strong>{result.project}</strong>{` · 同建案 ${numbers.format(result.total)} 筆。`}{presaleLevels[result.level]}</p>
+      <ol className="guishan-candidates">
+        {result.candidates.map((candidate) => <li key={candidate.key}>
+          <strong>{candidate.building || '棟戶未揭露'}</strong>
+          <p>{[candidate.date, candidate.floor, candidate.layout,
+            candidate.area != null ? `${candidate.areaBasis} ${numbers.format(candidate.area)} 坪` : '',
+            candidate.price != null ? `預售總價 ${numbers.format(candidate.price / 10000)} 萬` : '',
+          ].filter(Boolean).join(' · ')}</p>
+          {candidate.site && <p className="guishan-doorplates-meta">預售登錄位置 {candidate.site}</p>}
+          <ul aria-label="預售比對依據">{candidate.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
+        </li>)}
+      </ol>
+    </> : <p>{presaleMessages[result.status]}</p>}
+  </section>;
+}
+
 function DoorplateComparison({ user, item, snapshotAt }) {
   const [result, setResult] = useState(null);
   const [error, setError] = useState('');
@@ -80,18 +129,14 @@ function DoorplateComparison({ user, item, snapshotAt }) {
   const rental = item.kind === 'rent';
   const matched = result?.candidates || [];
   const buildingOnly = result?.level === 'building';
-  const source = result?.source;
+  const needsRetry = [result, result?.presale].some((entry) => entry?.status === 'unavailable' || entry?.source?.missingYears?.length);
   return <section className="guishan-doorplates" aria-label="實價門牌比對">
     <h2>實價門牌比對</h2>
-    {!result && !error && <p role="status">正在比對{rental ? '租賃' : '買賣'}實價登錄…</p>}
+    {!result && !error && <p role="status">正在比對{rental ? '租賃' : '買賣與預售屋'}實價登錄…</p>}
     {error && <><p role="alert">{error}</p><button type="button" className="btn ghost" onClick={() => setAttempt(attempt + 1)}>重試比對</button></>}
     {result && <>
-      {source && <p className="guishan-doorplates-meta">
-        {source.scope === 'community' ? '同社區買賣實價快照' : `龜山區${rental ? '租賃' : '買賣'}實價`}
-        {!!source.years?.length && ` · ${[...source.years].sort().join('、')} 年`}
-        {source.publishedDate && ` · 資料發布 ${source.publishedDate}`}
-        {source.stale && ' · 沿用上次資料'}
-      </p>}
+      <RealPriceSource source={result.source} label={result.source?.scope === 'community'
+        ? '同社區買賣實價快照' : `龜山區${rental ? '租賃' : '買賣'}實價`} />
       {matched.length ? <>
         <p className="guishan-doorplates-meta">{buildingOnly
           ? `有 ${result.total} 個可能棟別，列出 ${matched.length} 個供查核。實價紀錄僅作棟別參考。`
@@ -107,7 +152,8 @@ function DoorplateComparison({ user, item, snapshotAt }) {
           </li>)}
         </ol>
       </> : <p>{comparisonMessages[result.status] || '暫無可核對的候選門牌。'}</p>}
-      {result.status === 'unavailable' && <button type="button" className="btn ghost" onClick={() => setAttempt(attempt + 1)}>重試比對</button>}
+      <PresaleComparison result={result.presale} />
+      {needsRetry && <button type="button" className="btn ghost" onClick={() => setAttempt(attempt + 1)}>重試比對</button>}
       <a className="guishan-real-price-link" href={officialRealPriceUrl} target="_blank" rel="noreferrer">內政部實價登錄</a>
     </>}
   </section>;
