@@ -1,6 +1,7 @@
 const { addressLocality, normalize } = require('./cloud-reference');
 const { communities: a7Communities } = require('../../src/lib/a7-community-options.json');
 const a7Doorplates = require('../../src/lib/a7-communities.json');
+const a7Additions = require('../_data/guishan-a7-additions.json');
 
 const guishan = '龜山區';
 const fallbackRegions = {
@@ -13,6 +14,7 @@ const maxCandidates = 3;
 const layoutFields = ['rooms', 'halls', 'baths'];
 const a7ReviewRoads = new Set(['文青路', '文青一路', '文青二路', '樂善一路', '樂善二路', '樂善三路', '牛角坡路',
   '文吉路', '文禾路', '文學路', '樂學路', '文達路', '長慶一街', '長慶二街'].map(normalize));
+const correctedPresaleNames = new Map(a7Additions.map((entry) => [nameKey(entry.archiveName), entry]));
 
 function catalogAddress(value, regions) {
   const { city, district, rest } = addressLocality(value, regions);
@@ -89,6 +91,11 @@ function communityName(value) {
 
 function nameKey(value) {
   return normalize(value).replace(/[.·・－_]/g, '').replace(/悦/g, '悅').toLowerCase();
+}
+
+function addressCommunityName(value) {
+  const annotation = String(value || '').trim().match(/(?:[（(]([^（）()]+)[）)]|[／/]([^／/]+))$/u);
+  return communityName(annotation?.[1] || annotation?.[2]);
 }
 
 function roomType(value) {
@@ -168,7 +175,7 @@ function sourceLabel(data) {
     scope: data.scope, stale: Boolean(data.stale) };
 }
 
-function createGuishanMatcher(snapshot, a7 = { communities: a7Communities, doorplates: a7Doorplates }) {
+function createGuishanMatcher(snapshot, a7 = { communities: [...a7Communities, ...a7Additions], doorplates: a7Doorplates }) {
   const regions = snapshot?.regions || fallbackRegions;
   const entries = new Map(Object.entries(snapshot?.communities || {}).filter(([, entry]) => entry.district === guishan));
   const knownDoors = snapshot?.doors || {};
@@ -215,12 +222,15 @@ function createGuishanMatcher(snapshot, a7 = { communities: a7Communities, doorp
   function classify(listing, where = catalogAddress(listing.address, regions)) {
     const declared = communityName(listing.community);
     const fromDoor = lookupDoor(where.base);
-    const named = aliases.get(nameKey(declared)) || new Set();
+    const listed = aliases.get(nameKey(declared)) || new Set();
+    const annotated = aliases.get(nameKey(addressCommunityName(listing.address))) || new Set();
+    const named = new Set([...listed, ...annotated]);
     const fromTitle = guessFromTitle(listing.title, aliases);
     const conflict = { status: 'conflict', name: '' };
     if (where.outside) return conflict;
     if (fromDoor) {
-      if ((named.size && !named.has(fromDoor)) || (fromTitle.size === 1 && !fromTitle.has(fromDoor))) return conflict;
+      if ((listed.size && !listed.has(fromDoor)) || (annotated.size && !annotated.has(fromDoor)) ||
+        (fromTitle.size === 1 && !fromTitle.has(fromDoor))) return conflict;
       return matched(fromDoor, 'door');
     }
     if (named.size > 1) return conflict;
@@ -371,7 +381,10 @@ function createGuishanMatcher(snapshot, a7 = { communities: a7Communities, doorp
     const aliasesForTitles = new Map();
     const byCommunity = new Map();
     for (const row of data.rows) {
-      const project = communityName(row.project);
+      const original = communityName(row.project);
+      const correction = correctedPresaleNames.get(nameKey(original));
+      const site = correction && normalize(row.address);
+      const project = correction?.archiveRoads.every((road) => site.includes(normalize(road))) ? correction.name : original;
       if (!project || row.special === true || !validDate.test(row.date || '')) continue;
       const key = nameKey(project);
       if (!projects.has(key)) {

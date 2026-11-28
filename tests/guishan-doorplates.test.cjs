@@ -44,6 +44,9 @@ test('A7 prioritizes verified communities and recognizes explicit detail fields 
   const byDetails = engine.describe({ ...unknown, summary: '看屋與其他：待約帶看；示範花園；開價未載' });
   assert.equal(byDetails.marketArea.status, 'a7');
   assert.equal(byDetails.communityGroup.method, 'details');
+  const byAddressNote = engine.describe({ ...unknown, address: '龜山區文青二路（示範花園）' });
+  assert.equal(byAddressNote.marketArea.status, 'a7');
+  assert.equal(byAddressNote.communityGroup.method, 'listed');
   const areaOnly = engine.describe({ ...unknown, summary: '交通與生活：隔壁是示範花園' });
   assert.equal(areaOnly.communityGroup.status, 'unknown');
   assert.equal(areaOnly.marketArea.status, 'a7-review');
@@ -192,6 +195,20 @@ test('an older named sale without a published unit can be shown as project histo
   assert.equal(reply.presale.candidates[0].date, '2015-08-15');
   assert.equal(reply.presale.candidates[0].building, '');
   assert.equal(reply.presale.candidates[0].site, '示範段');
+});
+
+test('a corrupted archived project name resolves only at its verified development site', async () => {
+  const engine = createGuishanMatcher();
+  const advertised = { ...listing, title: 'A7【興富發鉑悦鉑悅】C棟兩房', address: '龜山區文化一路' };
+  const archived = { ...transaction, project: '鉑?', building: 'C棟02-08F號', address: '桃園市龜山區文化一路與文桃路交叉路口' };
+  const result = await engine.candidates(advertised, (kind) => kind === 'sale' ? transactions([])() : transactions([
+    archived,
+    { ...archived, building: 'B棟02-08F號', address: '桃園市龜山區文化一路與文化五路交叉路口' },
+  ])());
+  assert.equal(engine.describe(advertised).marketArea.status, 'a7');
+  assert.equal(result.presale.project, '興富發鉑悅');
+  assert.equal(result.presale.total, 1);
+  assert.equal(result.presale.candidates[0].building, 'C棟02-08F號');
 });
 
 test('archive reader exposes an unavailable year and picks up new archives automatically when the index changes', async (t) => {
