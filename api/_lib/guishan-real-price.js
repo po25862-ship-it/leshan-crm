@@ -51,8 +51,8 @@ async function readArchive(filename, kind, fetcher) {
   if (!Array.isArray(file) || !file.length) throw new Error('real_price_archive_incomplete');
   return file.flatMap((row) => {
     if (row?.kind !== kind || row.district !== '龜山區' || row.special !== false) return [];
-    const { id, address, date, floor, type, use, area, price, parkingArea, rooms, halls, baths, project, building } = row;
-    return [{ id, address, date, floor, type, use, area, price, parkingArea, rooms, halls, baths, project, building }];
+    const { id, address, date, floor, type, use, area, price, parkingArea, parkingType, parkingPrice, rooms, halls, baths, project, building } = row;
+    return [{ id, address, date, floor, type, use, area, price, parkingArea, parkingType, parkingPrice, rooms, halls, baths, project, building }];
   });
 }
 

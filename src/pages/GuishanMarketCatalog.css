@@ -1,3 +1,9 @@
+.guishan-catalog {
+  box-sizing: border-box;
+  min-width: 0;
+  padding-inline: clamp(.75rem, 2vw, 1.75rem);
+}
+
 .guishan-property-nav {
   display: flex;
   flex-wrap: wrap;
@@ -135,15 +141,25 @@
 .guishan-presales h3 { margin: 0 0 .25rem; font-size: .95rem; }
 .guishan-candidates { display: grid; gap: .65rem; padding: 0; list-style: none; }
 .guishan-candidates > li { padding: .7rem .8rem; border: 1px solid #d7e3ef; border-radius: .4rem; background: #fff; }
+.guishan-candidates > .guishan-best-match { border: 2px solid #237e63; background: #eff9f5; }
+.guishan-candidate-heading { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.guishan-best-match-label {
+  padding: .1rem .45rem;
+  border-radius: .3rem;
+  background: #d3eee4;
+  color: #124f3d;
+  font-size: .8rem;
+  font-weight: 700;
+}
 .guishan-candidates ul { display: flex; flex-wrap: wrap; gap: .35rem; padding: 0; list-style: none; }
 .guishan-candidates ul li { padding: .15rem .45rem; border-radius: .3rem; background: #e9f1f9; color: #244c6e; font-size: .88rem; }
 .guishan-real-price-link { display: inline-block; margin-top: .35rem; color: #143f66; text-decoration: underline; }
 
-@media (max-width: 1000px) {
+@media (max-width: 1100px) {
   .guishan-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-@media (max-width: 720px) {
+@media (max-width: 760px) {
   .guishan-filters label:first-child,
   .guishan-community-filter { grid-column: 1 / -1; }
   .guishan-listing-toggle { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }

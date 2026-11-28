@@ -88,6 +88,13 @@ function RealPriceSource({ source, label }) {
   </p>;
 }
 
+function CandidateHeading({ title, bestMatch }) {
+  return <div className="guishan-candidate-heading">
+    <strong>{title}</strong>
+    {bestMatch && <span className="guishan-best-match-label">最符合</span>}
+  </div>;
+}
+
 function PresaleComparison({ result }) {
   if (!result) return null;
   return <section className="guishan-presales" aria-label="預售屋成交紀錄">
@@ -96,8 +103,8 @@ function PresaleComparison({ result }) {
     {result.status === 'found' ? <>
       <p><strong>{result.project}</strong>{` · 同建案 ${numbers.format(result.total)} 筆。`}{presaleLevels[result.level]}</p>
       <ol className="guishan-candidates">
-        {result.candidates.map((candidate) => <li key={candidate.key}>
-          <strong>{candidate.building || '棟戶未揭露'}</strong>
+        {result.candidates.map((candidate) => <li key={candidate.key} className={candidate.bestMatch ? 'guishan-best-match' : undefined}>
+          <CandidateHeading title={candidate.building || '棟戶未揭露'} bestMatch={candidate.bestMatch} />
           <p>{[candidate.date, candidate.floor, candidate.layout,
             candidate.area != null ? `${candidate.areaBasis} ${numbers.format(candidate.area)} 坪` : '',
             candidate.price != null ? `預售總價 ${numbers.format(candidate.price / 10000)} 萬` : '',
@@ -142,8 +149,8 @@ function DoorplateComparison({ user, item, snapshotAt }) {
           ? `有 ${result.total} 個可能棟別，列出 ${matched.length} 個供查核。實價紀錄僅作棟別參考。`
           : `有 ${result.total} 個候選門牌，列出 ${matched.length} 個供查核。`}</p>
         <ol className="guishan-candidates">
-          {matched.map((candidate) => <li key={candidate.key}>
-            <strong>{candidate.address}</strong>
+          {matched.map((candidate) => <li key={candidate.key} className={candidate.bestMatch ? 'guishan-best-match' : undefined}>
+            <CandidateHeading title={candidate.address} bestMatch={candidate.bestMatch} />
             <p>{[candidate.date, candidate.floor, candidate.layout,
               candidate.area != null ? `${candidate.areaBasis} ${numbers.format(candidate.area)} 坪` : '',
               candidate.price != null ? `${rental ? '登錄月租' : '成交總價'} ${numbers.format(rental ? candidate.price : candidate.price / 10000)} ${rental ? '元' : '萬'}` : '',
@@ -245,7 +252,7 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
     const key = community.key || unknownCommunity;
     if (!groups.has(key)) groups.set(key, { name: community.name || '待辨識社區', count: 0 });
     if ((kind && item.kind !== kind) || (source && item.source !== source)) return false;
-    const searchable = searchText([item.title, item.address, item.community, community.name, item.id].join(' '));
+    const searchable = searchText([item.title, item.address, item.community, community.name, item.layout, item.areaText, item.id].join(' '));
     if (!terms.every((term) => searchable.includes(term))) return false;
     groups.get(key).count++;
     return true;
@@ -339,7 +346,7 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
     {loading && !catalog && <p role="status">載入巡查資料中…</p>}
     {catalog && <>
       <div className="guishan-filters">
-        <label>搜尋 <input type="search" value={query} placeholder="案名、社區、路段或編號" onChange={(event) => changeFilter(setQuery, event.target.value)} /></label>
+        <label>搜尋 <input type="search" value={query} placeholder="案名、社區、路段、格局或編號" onChange={(event) => changeFilter(setQuery, event.target.value)} /></label>
         {hasAreas && <label>範圍 <select value={currentArea} onChange={(event) => changeArea(event.target.value)}>
           <option value="a7">A7 已辨識（{a7Listings.length} 筆）</option>
           <option value="a7-review">A7 待查（{a7Review.length} 筆）</option>

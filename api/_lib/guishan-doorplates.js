@@ -11,6 +11,7 @@ const fallbackRegions = {
 };
 const validDate = /^\d{4}-\d\d-\d\d$/;
 const maxCandidates = 3;
+const bestAreaDifference = .35;
 const layoutFields = ['rooms', 'halls', 'baths'];
 const a7ReviewRoads = new Set(['文青路', '文青一路', '文青二路', '樂善一路', '樂善二路', '樂善三路', '牛角坡路',
   '文吉路', '文禾路', '文學路', '樂學路', '文達路', '長慶一街', '長慶二街'].map(normalize));
@@ -74,8 +75,25 @@ function compatibleLayout(listing, transaction) {
   return layoutFields.every((key) => listing[key] == null || transaction[key] == null || listing[key] === transaction[key]);
 }
 
+function roomRemodel(listing, layout) {
+  const changes = new Map();
+  const pattern = /(?<![\d+])(\d{1,2})(?:房(?:\(室\))?)?(?:已|現況|現)?改(?:成|為)?(\d{1,2})房/g;
+  for (const [index, value] of [listing.layout, listing.title].entries()) {
+    const text = normalize(value);
+    for (const match of text.matchAll(pattern)) {
+      const before = Number(match[1]);
+      const after = Number(match[2]);
+      if (!before || !after || before === after || (index === 1 && layout.rooms != null && layout.rooms !== after)) continue;
+      if (/(?:可(?:以|再)?|能|預計|計畫|建議|規劃)(?:將)?$/.test(text.slice(0, match.index))) continue;
+      changes.set(`${before}|${after}`, { before, after });
+    }
+  }
+  return changes.size === 1 ? [...changes.values()][0] : null;
+}
+
 function compareArea(row, area, netArea, tolerance) {
-  const parkingArea = isKnownNumber(row.parkingArea) && row.parkingArea > 0 ? row.parkingArea : null;
+  const noParking = typeof row.parkingType === 'string' && /^(?:無車位|無)?$/.test(row.parkingType.trim()) && row.parkingPrice === 0;
+  const parkingArea = isKnownNumber(row.parkingArea) && row.parkingArea > 0 ? row.parkingArea : noParking ? 0 : null;
   const listed = !isKnownNumber(row.area) || (netArea && parkingArea == null) ? null : row.area - (netArea ? parkingArea : 0);
   const comparable = listed > 0 ? listed : null;
   const gap = area != null && comparable != null ? Math.abs(area - comparable) : null;
@@ -165,6 +183,12 @@ function floorLabel(floor) {
   return floor < 0 ? `地下${Math.abs(floor)}樓` : `${floor}樓`;
 }
 
+function presaleUnitFromSite(address, floor) {
+  const unit = String(address || '').normalize('NFKC')
+    .match(/(?:地號|[,，、\s])\s*([a-z]{1,3}\d{1,4})\s*-\s*(\d{1,3})\s*F(?:號)?\s*$/i);
+  return unit && Number(unit[2]) === floor ? `${unit[1].toUpperCase()}-${unit[2]}F` : '';
+}
+
 function layoutLabel(layout) {
   return [[layout.rooms, '房'], [layout.halls, '廳'], [layout.baths, '衛']]
     .filter(([value]) => isKnownNumber(value)).map(([value, unit]) => `${value}${unit}`).join('');
@@ -173,6 +197,14 @@ function layoutLabel(layout) {
 function sourceLabel(data) {
   return { years: data.years || [], missingYears: data.missingYears || [], publishedDate: data.publishedDate || '',
     scope: data.scope, stale: Boolean(data.stale) };
+}
+
+function visibleCandidates(ranked) {
+  const [first, second] = ranked;
+  const hasBest = first?.strong && (!second?.strong || first.score - second.score > .001);
+  return ranked.slice(0, maxCandidates).map(({ score, strong, rank, ...visible }, index) => ({
+    ...visible, ...(hasBest && index === 0 ? { bestMatch: true } : {}),
+  }));
 }
 
 function createGuishanMatcher(snapshot, a7 = { communities: [...a7Communities, ...a7Additions], doorplates: a7Doorplates }) {
@@ -301,7 +333,7 @@ function createGuishanMatcher(snapshot, a7 = { communities: [...a7Communities, .
   }
 
   async function registeredCandidates(listing, facts, readRealPrice) {
-    const { where, community, kind, publishedFloor, floor, layout, area, netArea, declaredUse } = facts;
+    const { where, community, kind, publishedFloor, floor, layout, remodel, area, netArea, declaredUse } = facts;
     const hasCommunity = community.status === 'matched';
     const nearBuilding = Boolean(where.base || hasCommunity);
     const leaseType = kind === 'rent' ? roomType(listing.layout) || roomType(listing.title) : '';
@@ -335,10 +367,11 @@ function createGuishanMatcher(snapshot, a7 = { communities: [...a7Communities, .
       if (leaseType && roomType(row.type) && leaseType !== roomType(row.type)) continue;
       const registeredUse = declaredUse ? saleUse(`${row.use || ''} ${row.type || ''}`) : '';
       if (registeredUse && declaredUse !== registeredUse) continue;
-      if (!compatibleLayout(layout, deal.layout)) continue;
 
       const { comparableArea, gap, close: areaMatch } = compareArea(row, area, netArea, kind === 'rent' ? .04 : .03);
       if (gap != null && !areaMatch) continue;
+      const originalRooms = Boolean(remodel && nearBuilding && !buildingOnly && areaMatch && deal.layout.rooms === remodel.before);
+      if (!originalRooms && !compatibleLayout(layout, deal.layout)) continue;
       const sameRooms = layout.rooms != null && layout.rooms === deal.layout.rooms;
       const sameHalls = layout.halls != null && layout.halls === deal.layout.halls;
       const sameBaths = layout.baths != null && layout.baths === deal.layout.baths;
@@ -349,16 +382,18 @@ function createGuishanMatcher(snapshot, a7 = { communities: [...a7Communities, .
       const reasons = [where.base ? '同一棟門牌' : hasCommunity ? '同社區' : where.lane ? '同路段及巷弄' : '同路段'];
       if (!buildingOnly) reasons.push('同樓層');
       if (otherFloor) reasons.push('其他樓層的實價紀錄');
-      if (areaMatch) reasons.push(`${netArea ? '扣車' : ''}坪數差 ${Number(gap.toFixed(2))} 坪`);
+      if (areaMatch) reasons.push(`${netArea ? '扣車' : '總'}坪數差 ${Number(gap.toFixed(2))} 坪`);
+      if (originalRooms) reasons.push(`吻合刊登原 ${remodel.before} 房`);
       if (sameRooms) reasons.push(`同 ${layout.rooms} 房${sameHalls ? ` ${layout.halls} 廳` : ''}${sameBaths ? ` ${layout.baths} 衛` : ''}`);
       const key = buildingOnly ? deal.where.base : [deal.where.base, deal.floor ?? '', deal.where.unit].join('|');
+      const strong = nearBuilding && !buildingOnly && areaMatch && gap <= bestAreaDifference && (sameRooms || originalRooms);
       const score = (areaMatch ? 4 - gap / Math.max(area, 1) : 0) +
-        Number(sameRooms) + Number(sameHalls) + Number(sameBaths);
+        Number(sameRooms || originalRooms) + Number(sameHalls) + Number(sameBaths);
       const matches = buildingOnly ? buildings : found;
       const previous = matches.get(key);
       if (previous && (previous.score > score || (previous.score === score && previous.date >= row.date))) continue;
       matches.set(key, {
-        key, score, address: buildingOnly ? buildingAddress(row.address, deal.where) : row.address,
+        key, score, strong, address: buildingOnly ? buildingAddress(row.address, deal.where) : row.address,
         communityName: entries.get(deal.communityId)?.community.name || '',
         date: row.date, floor: buildingOnly ? '' : floorLabel(deal.floor),
         area: comparableArea, areaBasis: netArea ? '扣車坪數' : '登錄坪數',
@@ -366,12 +401,12 @@ function createGuishanMatcher(snapshot, a7 = { communities: [...a7Communities, .
       });
     }
     const ranked = [...(found.size ? found : buildings).values()]
-      .sort((a, b) => b.score - a.score || b.date.localeCompare(a.date) || a.key.localeCompare(b.key));
+      .sort((a, b) => Number(b.strong) - Number(a.strong) || b.score - a.score || b.date.localeCompare(a.date) || a.key.localeCompare(b.key));
     return {
       ...empty(ranked.length ? 'found' : 'no-match'), total: ranked.length,
       ...(ranked.length ? { level: found.size ? 'unit' : 'building' } : {}),
       source: sourceLabel(data),
-      candidates: ranked.slice(0, maxCandidates).map(({ score, ...visible }) => visible),
+      candidates: visibleCandidates(ranked),
     };
   }
 
@@ -424,7 +459,7 @@ function createGuishanMatcher(snapshot, a7 = { communities: [...a7Communities, .
   }
 
   async function presaleCandidates(listing, facts, readRealPrice) {
-    const { where, community, publishedFloor, layout, area, netArea, declaredUse } = facts;
+    const { where, community, publishedFloor, layout, remodel, area, netArea, declaredUse } = facts;
     const empty = (status) => ({ status, candidates: [], total: 0 });
     if (community.status === 'conflict') return empty('conflict');
     const data = await readRealPrice('presale');
@@ -440,13 +475,17 @@ function createGuishanMatcher(snapshot, a7 = { communities: [...a7Communities, .
     for (const deal of records) {
       const { row } = deal;
       const use = saleUse(`${row.use || ''} ${row.type || ''}`);
-      const compatible = (!declaredUse || !use || declaredUse === use) && compatibleLayout(layout, deal.layout);
       const { comparableArea, gap, close } = compareArea(row, area, netArea, .03);
       const sameFloor = floor != null && floor === deal.floor;
+      const originalRooms = Boolean(remodel && sameFloor && close && deal.layout.rooms === remodel.before);
+      const compatible = (!declaredUse || !use || declaredUse === use) && (originalRooms || compatibleLayout(layout, deal.layout));
       const comparable = compatible && close;
       const rank = comparable ? (sameFloor ? 2 : 1) : 0;
-      const matchingLayout = compatible && layout.rooms != null && layout.rooms === deal.layout.rooms;
-      const building = typeof row.building === 'string' ? row.building.trim().slice(0, 80) : '';
+      const sameRooms = layout.rooms != null && layout.rooms === deal.layout.rooms;
+      const matchingLayout = compatible && (sameRooms || originalRooms);
+      const strong = comparable && sameFloor && gap <= bestAreaDifference && matchingLayout;
+      const officialUnit = typeof row.building === 'string' ? row.building.trim().slice(0, 80) : '';
+      const building = officialUnit || presaleUnitFromSite(row.address, deal.floor);
       const transactionKey = building ? `${nameKey(building)}|${deal.floor ?? ''}` :
         (row.id || [row.date, row.address, row.area, row.price].join('|'));
       const score = Number(matchingLayout) + Number(sameFloor) + (comparable ? 1 - gap / area : 0);
@@ -455,21 +494,22 @@ function createGuishanMatcher(snapshot, a7 = { communities: [...a7Communities, .
         (previous.score > score || (previous.score === score && previous.date >= row.date))))) continue;
       const reasons = ['同建案'];
       if (sameFloor) reasons.push('同樓層');
-      if (comparable) reasons.push(`${netArea ? '扣車' : ''}坪數差 ${Number(gap.toFixed(2))} 坪`);
-      if (matchingLayout) reasons.push(`同 ${layout.rooms} 房`);
+      if (comparable) reasons.push(`${netArea ? '扣車' : '總'}坪數差 ${Number(gap.toFixed(2))} 坪`);
+      if (matchingLayout) reasons.push(originalRooms ? `吻合刊登原 ${remodel.before} 房` : `同 ${layout.rooms} 房`);
+      if (building && !officialUnit) reasons.push('戶別取自預售登錄位置');
       found.set(transactionKey, {
-        key: transactionKey, rank, score, building, date: row.date, floor: floorLabel(deal.floor),
+        key: transactionKey, rank, score, strong, building, date: row.date, floor: floorLabel(deal.floor),
         site: typeof row.address === 'string' ? row.address.slice(0, 180) : '',
         layout: layoutLabel(deal.layout), area: comparableArea ?? (isKnownNumber(row.area) && row.area > 0 ? row.area : null),
         areaBasis: netArea && comparableArea !== null ? '扣車坪數' : '登錄坪數',
         price: isKnownNumber(row.price) && row.price > 0 ? row.price : null, reasons,
       });
     }
-    const ranked = [...found.values()].sort((a, b) => b.rank - a.rank || b.score - a.score || b.date.localeCompare(a.date));
+    const ranked = [...found.values()].sort((a, b) => b.rank - a.rank || Number(b.strong) - Number(a.strong) || b.score - a.score || b.date.localeCompare(a.date));
     const rank = ranked[0]?.rank ?? 0;
     return { status: 'found', project: records[0].project, total: records.length, source,
       level: ['project', 'similar', 'floor'][rank],
-      candidates: ranked.filter((record) => record.rank === rank).slice(0, maxCandidates).map(({ rank: _, score, ...visible }) => visible),
+      candidates: visibleCandidates(ranked.filter((record) => record.rank === rank)),
     };
   }
 
@@ -477,9 +517,12 @@ function createGuishanMatcher(snapshot, a7 = { communities: [...a7Communities, .
     const where = catalogAddress(listing.address, regions);
     const publishedFloor = singleFloor(listing.floor);
     const kind = listing.kind === 'rent' ? 'rent' : 'sale';
+    const layout = fieldsOfLayout(listing.layout);
+    const remodel = roomRemodel(listing, layout);
+    if (remodel) layout.rooms = remodel.after;
     const facts = {
       where, kind, publishedFloor, floor: where.floor ?? publishedFloor, community: classify(listing, where),
-      layout: fieldsOfLayout(listing.layout), area: isKnownNumber(listing.area) && listing.area > 0 ? listing.area : null,
+      layout, remodel, area: isKnownNumber(listing.area) && listing.area > 0 ? listing.area : null,
       declaredUse: kind === 'sale' ? saleUse(`${listing.layout} ${listing.floor}`) : '',
       netArea: kind === 'sale' && /(?:扣除|扣掉|未含|不含|扣)車位|扣車/.test(listing.areaText || ''),
     };

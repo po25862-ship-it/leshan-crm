@@ -73,6 +73,7 @@ test('same-community results preserve separate units and reject a different comm
   assert.equal(reply.total, 2);
   assert.equal(reply.candidates[0].date, '2026-08-16');
   assert.ok(reply.candidates[0].reasons.includes('同樓層'));
+  assert.equal(reply.candidates.some((candidate) => candidate.bestMatch), false);
   assert.equal(Object.hasOwn(reply.candidates[0], 'score'), false);
 });
 
@@ -195,6 +196,50 @@ test('an older named sale without a published unit can be shown as project histo
   assert.equal(reply.presale.candidates[0].date, '2015-08-15');
   assert.equal(reply.presale.candidates[0].building, '');
   assert.equal(reply.presale.candidates[0].site, '示範段');
+});
+
+test('explicit remodeling uses the original room count with the same floor and area in sales and presales', async () => {
+  const engine = createGuishanMatcher(reference);
+  const house = { ...listing, title: '甲乙花園高樓3改2房', layout: '2房2廳1衛（原3房改2房）', areaText: '35 坪（不含車位）' };
+  const original = { ...transaction, rooms: 3, parkingArea: null, parkingType: '', parkingPrice: 0 };
+  const presale = { ...original, project: '甲乙花園', halls: 1, building: '', address: '示範段14.15地號A09-08F' };
+  const read = (kind) => kind === 'sale' ? transactions([
+    original,
+    { ...original, address: '示範一路2巷10號9樓', floor: '九層' },
+  ])() : transactions([
+    presale,
+    { ...presale, address: '示範段14.15地號A08-08F', area: 43 },
+  ])();
+  const reply = await engine.candidates(house, read);
+  assert.equal(reply.level, 'unit');
+  assert.equal(reply.total, 1);
+  assert.equal(reply.candidates[0].address, original.address);
+  assert.equal(reply.candidates[0].bestMatch, true);
+  assert.ok(reply.candidates[0].reasons.includes('吻合刊登原 3 房'));
+  assert.equal(reply.presale.level, 'floor');
+  assert.equal(reply.presale.candidates[0].building, 'A09-08F');
+  assert.equal(reply.presale.candidates[0].bestMatch, true);
+  assert.ok(reply.presale.candidates[0].reasons.includes('戶別取自預售登錄位置'));
+
+  const possibleRemodel = { ...house, title: '甲乙花園可3改2房', layout: '2房2廳1衛' };
+  assert.equal((await engine.candidates(possibleRemodel, read)).status, 'no-match');
+
+  const inconsistentUnit = { ...presale, address: '示範段14.15地號A09-11F' };
+  const mismatch = await engine.candidates(house, (kind) => transactions(kind === 'sale' ? [original] : [inconsistentUnit])());
+  assert.equal(mismatch.presale.candidates[0].building, '');
+});
+
+test('a less precise area match still appears without highlighting and unknown parking area is not treated as zero', async () => {
+  const engine = createGuishanMatcher(reference);
+  const near = await engine.candidates(listing, (kind) => transactions(kind === 'sale' ? [{ ...transaction, area: 34.5 }] : [])());
+  assert.equal(near.status, 'found');
+  assert.equal(near.candidates[0].bestMatch, undefined);
+
+  const netListing = { ...listing, areaText: '35 坪（不含車位）' };
+  const unknownParking = { ...transaction, parkingArea: null, parkingType: '坡道平面', parkingPrice: 0 };
+  const unchecked = await engine.candidates(netListing, (kind) => transactions(kind === 'sale' ? [unknownParking] : [])());
+  assert.equal(unchecked.candidates[0].area, null);
+  assert.equal(unchecked.candidates[0].bestMatch, undefined);
 });
 
 test('a corrupted archived project name resolves only at its verified development site', async () => {
