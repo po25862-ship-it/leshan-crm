@@ -46,7 +46,7 @@
 
 .guishan-filters {
   display: grid;
-  grid-template-columns: minmax(12rem, 2fr) repeat(2, minmax(8rem, 1fr));
+  grid-template-columns: minmax(11rem, 2fr) repeat(2, minmax(7rem, 1fr)) minmax(10rem, 1.45fr);
   gap: .75rem;
   margin: 1rem 0;
 }
@@ -78,7 +78,7 @@
   color: #182b3e;
 }
 
-.guishan-listings li + li { border-top: 1px solid #e0e5eb; }
+.guishan-listings > li + li { border-top: 1px solid #e0e5eb; }
 
 .guishan-listing-toggle {
   display: grid;
@@ -99,6 +99,7 @@
 .guishan-listing-toggle:hover,
 .guishan-listing-toggle[aria-expanded="true"] { background: #eff5fa; }
 .guishan-listing-toggle small { display: block; color: #465e73; margin-top: .15rem; }
+.guishan-community-name { color: #143f66; font-weight: 650; }
 .guishan-listing-indicator { font-size: 1.15rem; }
 
 .guishan-listing-detail {
@@ -119,9 +120,30 @@
 .guishan-listing-summary { white-space: pre-wrap; }
 .guishan-pagination { justify-content: center; margin: 1rem 0; }
 
-@media (max-width: 720px) {
+.guishan-doorplates {
+  margin: 1rem 0;
+  padding: .85rem 1rem;
+  border: 1px solid #d7e3ef;
+  border-radius: .55rem;
+  background: #f5f9fd;
+}
+
+.guishan-doorplates h2 { margin: 0 0 .25rem; font-size: 1rem; }
+.guishan-doorplates p { margin: .45rem 0; }
+.guishan-doorplates-meta { color: #465e73; font-size: .88rem; }
+.guishan-candidates { display: grid; gap: .65rem; padding: 0; list-style: none; }
+.guishan-candidates > li { padding: .7rem .8rem; border: 1px solid #d7e3ef; border-radius: .4rem; background: #fff; }
+.guishan-candidates ul { display: flex; flex-wrap: wrap; gap: .35rem; padding: 0; list-style: none; }
+.guishan-candidates ul li { padding: .15rem .45rem; border-radius: .3rem; background: #e9f1f9; color: #244c6e; font-size: .88rem; }
+.guishan-real-price-link { display: inline-block; margin-top: .35rem; color: #143f66; text-decoration: underline; }
+
+@media (max-width: 1000px) {
   .guishan-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .guishan-filters label:first-child { grid-column: 1 / -1; }
+}
+
+@media (max-width: 720px) {
+  .guishan-filters label:first-child,
+  .guishan-community-filter { grid-column: 1 / -1; }
   .guishan-listing-toggle { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
   .guishan-listing-name { grid-column: 1 / 3; }
   .guishan-listing-indicator { grid-column: 3; grid-row: 1; }

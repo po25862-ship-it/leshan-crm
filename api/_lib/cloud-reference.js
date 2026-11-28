@@ -19,7 +19,7 @@ function normalize(value) {
     .replace(/(\d+)[-－](\d+)號/g, "$1之$2號");
 }
 
-function addressParts(address, regions) {
+function addressLocality(address, regions) {
   let rest = normalize(address).replace(/^\d{3,6}(?=\D)/, "");
   for (const [old, current] of Object.entries(regions.oldCities || {})) {
     if (rest.startsWith(old)) { rest = current + rest.slice(old.length); break; }
@@ -39,6 +39,11 @@ function addressParts(address, regions) {
     const next = rest.slice(village[0].length);
     if (next && !/^[路街]/.test(next) && /路|街|大道/.test(next)) rest = next;
   }
+  return { city, district, rest };
+}
+
+function addressParts(address, regions) {
+  const { district, rest } = addressLocality(address, regions);
   const match = rest.match(/^(.*?(?:路|街|大道)(?:\d+段)?(?:\d+巷)?(?:\d+弄)?)(\d+)(?:之(\d+))?號(?:之(\d+))?/);
   const sub = match && (match[3] || match[4]);
   return { district, base: match ? `${match[1]}${match[2]}${sub ? `之${sub}` : ""}號` : "" };
@@ -78,4 +83,4 @@ function lookupSnapshot(query, snapshot, now = Date.now()) {
   }
 }
 
-module.exports = { normalize, addressParts, decryptSnapshot, lookupSnapshot };
+module.exports = { normalize, addressLocality, addressParts, decryptSnapshot, lookupSnapshot };

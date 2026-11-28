@@ -11,6 +11,15 @@ const taipeiTime = new Intl.DateTimeFormat('zh-TW', {
 });
 const pageSize = 25;
 const refreshInterval = 5 * 60 * 1000;
+const unknownCommunity = 'awaiting-community';
+const communityMethods = { door: '刊登門牌比對', listed: '刊登社區名稱', title: '案名比對' };
+const comparisonMessages = {
+  conflict: '刊登的地址、樓層或社區線索有衝突，需先核對。',
+  insufficient: '可用的路段、樓層、坪數或格局線索不足，暫無法縮小門牌範圍。',
+  unavailable: '這類實價資料暫時無法取得，稍後可重新查核。',
+  'no-match': '這批實價資料裡沒有找到符合條件的門牌。',
+};
+const officialRealPriceUrl = 'https://lvr.land.moi.gov.tw/jsp/index.jsp';
 
 export function PropertyCatalogNav() {
   return <nav className="guishan-property-nav" aria-label="物件管理分頁">
@@ -19,11 +28,12 @@ export function PropertyCatalogNav() {
   </nav>;
 }
 
-async function catalogRequest(user, body, signal) {
+async function catalogRequest(user, body, signal, listingKey = '') {
   const token = await user.getIdToken();
   const headers = { Authorization: `Bearer ${token}` };
   if (body) headers['Content-Type'] = 'application/json';
-  const response = await fetch('/api/market-catalog', {
+  const path = listingKey ? `/api/market-catalog?listingKey=${encodeURIComponent(listingKey)}` : '/api/market-catalog';
+  const response = await fetch(path, {
     method: body ? 'POST' : 'GET', headers, signal,
     body: body ? JSON.stringify(body) : undefined,
   });
@@ -41,9 +51,71 @@ function formatArea(item) {
   return item.areaText || (item.area === null ? '未載明' : `${numbers.format(item.area)} 坪`);
 }
 
-function ListingDetail({ item }) {
+function communityOf(item) {
+  return item.communityGroup || (item.community
+    ? { name: item.community, key: `listed:${item.community}`, status: 'listed', method: 'listed' }
+    : { name: '', status: 'unknown' });
+}
+
+function searchText(value) {
+  return String(value || '').normalize('NFKC').replace(/臺/g, '台').toLocaleLowerCase();
+}
+
+function DoorplateComparison({ user, item, snapshotAt }) {
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    setResult(null);
+    setError('');
+    catalogRequest(user, null, controller.signal, item.key).then((data) => {
+      if (!controller.signal.aborted) setResult(data);
+    }).catch((failure) => {
+      if (!controller.signal.aborted) setError(failure.message);
+    });
+    return () => controller.abort();
+  }, [user, item.key, snapshotAt, attempt]);
+
+  const rental = item.kind === 'rent';
+  const matched = result?.candidates || [];
+  const source = result?.source;
+  return <section className="guishan-doorplates" aria-label="實價門牌比對">
+    <h2>實價門牌比對</h2>
+    {!result && !error && <p role="status">正在比對{rental ? '租賃' : '買賣'}實價登錄…</p>}
+    {error && <><p role="alert">{error}</p><button type="button" className="btn ghost" onClick={() => setAttempt(attempt + 1)}>重試比對</button></>}
+    {result && <>
+      {source && <p className="guishan-doorplates-meta">
+        {source.scope === 'community' ? '同社區買賣實價快照' : `龜山區${rental ? '租賃' : '買賣'}實價`}
+        {!!source.years?.length && ` · ${[...source.years].sort().join('、')} 年`}
+        {source.publishedDate && ` · 資料發布 ${source.publishedDate}`}
+        {source.stale && ' · 沿用上次資料'}
+      </p>}
+      {matched.length ? <>
+        <p className="guishan-doorplates-meta">{result.total > matched.length ? `共找到 ${result.total} 個門牌，列出線索最相近的 ${matched.length} 個。` : `找到 ${matched.length} 個候選門牌。`}候選仍須核對。</p>
+        <ol className="guishan-candidates">
+          {matched.map((candidate) => <li key={candidate.key}>
+            <strong>{candidate.address}</strong>
+            <p>{[candidate.date, candidate.floor, candidate.layout,
+              candidate.area != null ? `${candidate.areaBasis} ${numbers.format(candidate.area)} 坪` : '',
+              candidate.price != null ? `${rental ? '登錄月租' : '成交總價'} ${numbers.format(rental ? candidate.price : candidate.price / 10000)} ${rental ? '元' : '萬'}` : '',
+            ].filter(Boolean).join(' · ')}</p>
+            <ul aria-label="比對依據">{candidate.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
+          </li>)}
+        </ol>
+      </> : <p>{comparisonMessages[result.status] || '暫無可核對的候選門牌。'}</p>}
+      {result.status === 'unavailable' && <button type="button" className="btn ghost" onClick={() => setAttempt(attempt + 1)}>重試比對</button>}
+      <a className="guishan-real-price-link" href={officialRealPriceUrl} target="_blank" rel="noreferrer">內政部實價登錄</a>
+    </>}
+  </section>;
+}
+
+function ListingDetail({ item, user, snapshotAt }) {
+  const community = communityOf(item);
   const lines = [
-    ['刊登編號', item.id], ['社區', item.community], ['格局', item.layout], ['樓層', item.floor],
+    ['刊登編號', item.id], ['刊登地址', item.address],
+    ['社區', community.name ? `${community.name}${community.method ? `（${communityMethods[community.method]}）` : ''}` : '待辨識'],
+    ['格局', item.layout], ['樓層', item.floor],
     ['首次發現', item.date], ['最近看到', item.lastSeen], ['刊登時間', item.publication],
     ['車位金額', item.parking === null ? '' : `${numbers.format(item.parking)} 萬元`],
     ['官網總價更正時間', item.corrected], ['公開聯絡方式', item.contact],
@@ -53,6 +125,7 @@ function ListingDetail({ item }) {
       <dt>{label}</dt><dd>{value}</dd>
     </div>)}</dl>
     {item.priceReview && <p>刊登價格待核對。</p>}
+    <DoorplateComparison user={user} item={item} snapshotAt={snapshotAt} />
     {item.summary && <p className="guishan-listing-summary">{item.summary}</p>}
     <a className="btn ghost" href={item.url} target="_blank" rel="noreferrer">開啟原始刊登</a>
   </div>;
@@ -66,6 +139,7 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState('');
   const [source, setSource] = useState('');
+  const [communityKey, setCommunityKey] = useState('');
   const [page, setPage] = useState(1);
   const [openKey, setOpenKey] = useState('');
   const [importFile, setImportFile] = useState(null);
@@ -106,12 +180,22 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
 
   const listings = catalog?.properties || [];
   const sources = [...new Set(listings.map((item) => item.source))];
-  const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
-  const results = listings.filter((item) => {
+  const terms = searchText(query).trim().split(/\s+/).filter(Boolean);
+  const groups = new Map();
+  const otherFilters = listings.filter((item) => {
+    const community = communityOf(item);
+    const key = community.key || unknownCommunity;
+    if (!groups.has(key)) groups.set(key, { name: community.name || '待辨識社區', count: 0 });
     if ((kind && item.kind !== kind) || (source && item.source !== source)) return false;
-    const searchable = [item.title, item.address, item.community, item.id].join(' ').toLocaleLowerCase();
-    return terms.every((term) => searchable.includes(term));
-  }).sort((a, b) => b.date.localeCompare(a.date) || a.key.localeCompare(b.key));
+    const searchable = searchText([item.title, item.address, item.community, community.name, item.id].join(' '));
+    if (!terms.every((term) => searchable.includes(term))) return false;
+    groups.get(key).count++;
+    return true;
+  });
+  const selectedCommunity = groups.has(communityKey) ? communityKey : '';
+  const results = otherFilters.filter((item) => !selectedCommunity || (communityOf(item).key || unknownCommunity) === selectedCommunity)
+    .sort((a, b) => b.date.localeCompare(a.date) || a.key.localeCompare(b.key));
+  const communities = [...groups].sort((a, b) => a[1].name.localeCompare(b[1].name, 'zh-TW'));
   const pageCount = Math.ceil(results.length / pageSize) || 1;
   const currentPage = Math.min(page, pageCount);
   const pageListings = results.slice((currentPage - 1) * pageSize, currentPage * pageSize);
@@ -200,20 +284,28 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
           <option value="">全部來源</option>
           {sources.map((name) => <option key={name} value={name}>{name}</option>)}
         </select></label>
+        <label className="guishan-community-filter">社區 <select value={selectedCommunity} onChange={(event) => changeFilter(setCommunityKey, event.target.value)}>
+          <option value="">全部社區（{otherFilters.length}）</option>
+          {communities.map(([key, group]) => <option key={key} value={key}>{group.name}（{group.count}）</option>)}
+        </select></label>
       </div>
       <p className="guishan-count" aria-live="polite">{results.length} 筆刊登{results.length !== listings.length && `／共 ${listings.length} 筆`}</p>
       {!results.length && <p>{listings.length ? '沒有符合篩選的刊登。' : '尚未匯入巡查快照。'}</p>}
       {!!results.length && <ul className="guishan-listings">
         {pageListings.map((item) => {
           const open = openKey === item.key;
+          const community = communityOf(item);
           return <li key={item.key}>
             <button type="button" className="guishan-listing-toggle" aria-expanded={open} onClick={() => setOpenKey(open ? '' : item.key)}>
-              <span className="guishan-listing-name"><strong>{item.title}</strong><small>{item.address || item.community}</small></span>
+              <span className="guishan-listing-name"><strong>{item.title}</strong><small>
+                <span className="guishan-community-name">{community.name || (community.status === 'conflict' ? '社區待核對' : '社區待辨識')}</span>
+                {item.address && ` · ${item.address}`}
+              </small></span>
               <span><strong>{formatPrice(item)}</strong><small>{formatArea(item)}</small></span>
               <span className="guishan-listing-source"><strong>{item.source} · {types[item.kind]}</strong><small>{item.date}</small></span>
               <span className="guishan-listing-indicator" aria-hidden="true">{open ? '−' : '+'}</span>
             </button>
-            {open && <ListingDetail item={item} />}
+            {open && <ListingDetail item={item} user={user} snapshotAt={catalog.snapshotAt} />}
           </li>;
         })}
       </ul>}

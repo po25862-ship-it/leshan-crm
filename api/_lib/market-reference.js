@@ -13,11 +13,15 @@ function referenceQuery(body) {
   return query.address || query.communityName ? query : null;
 }
 
-async function readMarketReference(query) {
-  // Only called after per-request identity verification in the API route.
+function getMarketReferenceSnapshot() {
+  // Only called after per-request identity verification in the API routes.
   // The encrypted bundle is server-only; queries never contact the Mac or Firestore.
   if (!snapshot) snapshot = decryptSnapshot(envelope, process.env.CRM_REFERENCE_SNAPSHOT_KEY);
-  return lookupSnapshot(query, snapshot);
+  return snapshot;
 }
 
-module.exports = { referenceQuery, readMarketReference };
+async function readMarketReference(query) {
+  return lookupSnapshot(query, getMarketReferenceSnapshot());
+}
+
+module.exports = { referenceQuery, readMarketReference, getMarketReferenceSnapshot };

@@ -3,6 +3,9 @@ const { gzipSync, gunzipSync } = require('node:zlib');
 const { ensureFirebaseAdmin, requireFirebaseUser } = require('./_lib/market-auth');
 const { PUBLISHER_UID } = require('./_lib/market-case-model');
 const { fetchSnapshot } = require('./_lib/guishan-catalog-source');
+const { getMarketReferenceSnapshot } = require('./_lib/market-reference');
+const { createGuishanMatcher } = require('./_lib/guishan-doorplates');
+const { loadGuishanRealPrice } = require('./_lib/guishan-real-price');
 
 const autoCheckInterval = 5 * 60 * 1000;
 const maxUncompressedBytes = 5_000_000;
@@ -160,7 +163,20 @@ function matchesCron(request, secret) {
 function createHandler({
   authenticate = requireFirebaseUser, getDb = () => ensureFirebaseAdmin().firestore,
   source = fetchSnapshot, config = () => process.env,
+  getReference = getMarketReferenceSnapshot, readRealPrice = loadGuishanRealPrice,
 } = {}) {
+  let previousReference;
+  let matcher = createGuishanMatcher();
+  function matchingEngine() {
+    let reference;
+    try { reference = getReference(); } catch { /* Listings and street comparison remain available. */ }
+    if (previousReference !== reference) {
+      matcher = createGuishanMatcher(reference);
+      previousReference = reference;
+    }
+    return matcher;
+  }
+
   return async function handler(req, res) {
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -178,6 +194,14 @@ function createHandler({
       const db = getDb();
       const doc = db.collection('marketCatalogs').doc('guishan');
       if (req.method === 'GET') {
+        const listingKey = req.query?.listingKey;
+        if (!unattended && listingKey !== undefined) {
+          if (typeof listingKey !== 'string' || !listingKey || listingKey.length > 100) throw fail(400, '刊登編號格式有誤。');
+          const current = (await doc.get()).data();
+          const listing = readProperties(current).find(({ key }) => key === listingKey);
+          if (!listing) throw fail(404, '本筆刊登已不在巡查清單，請重新整理。');
+          return res.status(200).json(await matchingEngine().candidates(listing, readRealPrice));
+        }
         const credentials = { siteToken: env.GUISHAN_CATALOG_SOURCE_TOKEN, readSecret: env.GUISHAN_CATALOG_READ_SECRET };
         const syncEnabled = Boolean(credentials.siteToken && credentials.readSecret);
         if (unattended && !syncEnabled) return res.status(503).json({ error: '自動同步尚未設定。' });
@@ -185,9 +209,10 @@ function createHandler({
         const sync = syncEnabled ? await refreshCatalog(db, doc, meta, credentials, source, notified) : {};
         if (unattended) return res.status(sync.outcome === 'error' ? 502 : 200).json({ imported: sync.imported === true });
         const current = (await doc.get()).data();
+        const engine = matchingEngine();
         return res.status(200).json({
           canImport, snapshotAt: current?.snapshotAt || null,
-          properties: readProperties(current),
+          properties: readProperties(current).map((listing) => ({ ...listing, communityGroup: engine.classify(listing) })),
           autoSync: syncEnabled ? { lastSuccessAt: sync.lastSuccessAt || null, outcome: sync.outcome || null } : null,
         });
       }
