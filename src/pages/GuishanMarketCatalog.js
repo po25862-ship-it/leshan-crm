@@ -12,6 +12,11 @@ const taipeiTime = new Intl.DateTimeFormat('zh-TW', {
 const pageSize = 25;
 const refreshInterval = 5 * 60 * 1000;
 const unknownCommunity = 'awaiting-community';
+const availabilityReasons = {
+  snapshot: '較新的來源快照未收錄',
+  unreachable: '原始刊登頁兩次回報找不到',
+  manual: '手動移入',
+};
 const communityMethods = { door: '刊登門牌比對', listed: '刊登社區名稱', title: '案名比對', details: '刊登內文比對' };
 const comparisonMessages = {
   conflict: '刊登的地址、樓層或社區線索有衝突，需先核對。',
@@ -168,7 +173,7 @@ function DoorplateComparison({ user, item, snapshotAt }) {
   </section>;
 }
 
-function ListingDetail({ item, user, snapshotAt }) {
+function ListingDetail({ item, user, snapshotAt, onChangeAvailability, availabilityBusy }) {
   const community = communityOf(item);
   const lines = [
     ['刊登編號', item.id], ['刊登地址', item.address],
@@ -180,13 +185,18 @@ function ListingDetail({ item, user, snapshotAt }) {
     ['官網總價更正時間', item.corrected], ['公開聯絡方式', item.contact],
   ];
   return <div className="guishan-listing-detail">
+    {item.availability && <p>下架待確認 · {availabilityReasons[item.availability.reason]} · {taipeiTime.format(new Date(item.availability.reviewedAt))}</p>}
     <dl>{lines.filter(([, value]) => value).map(([label, value]) => <div key={label}>
       <dt>{label}</dt><dd>{value}</dd>
     </div>)}</dl>
     {item.priceReview && <p>刊登價格待核對。</p>}
     <DoorplateComparison user={user} item={item} snapshotAt={snapshotAt} />
     {item.summary && <p className="guishan-listing-summary">{item.summary}</p>}
-    <a className="btn ghost" href={item.url} target="_blank" rel="noreferrer">開啟原始刊登</a>
+    <div className="guishan-detail-actions">
+      <a className="btn ghost" href={item.url} target="_blank" rel="noreferrer">開啟原始刊登</a>
+      {onChangeAvailability && <button type="button" className="btn ghost" disabled={availabilityBusy}
+        onClick={() => onChangeAvailability(item)}>{item.availability ? '移回巡查清單' : '移至下架待確認'}</button>}
+    </div>
   </div>;
 }
 
@@ -206,6 +216,7 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
   const [saving, setSaving] = useState(false);
   const [importError, setImportError] = useState('');
   const [importMessage, setImportMessage] = useState('');
+  const [availabilityBusy, setAvailabilityBusy] = useState(false);
 
   const load = useCallback(async (signal) => {
     setLoading(true);
@@ -239,11 +250,13 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
   }, [load]);
 
   const listings = catalog?.properties || [];
+  const availabilityReview = catalog?.availabilityReview || [];
   const a7Listings = listings.filter((item) => item.marketArea?.status === 'a7');
   const a7Review = listings.filter((item) => item.marketArea?.status === 'a7-review');
   const hasAreas = listings.some((item) => item.marketArea);
-  const currentArea = hasAreas ? areaView : 'all';
-  const areaListings = currentArea === 'a7' ? a7Listings : currentArea === 'a7-review' ? a7Review : listings;
+  const currentArea = areaView === 'availability' || hasAreas ? areaView : 'all';
+  const areaListings = currentArea === 'availability' ? availabilityReview :
+    currentArea === 'a7' ? a7Listings : currentArea === 'a7-review' ? a7Review : listings;
   const sources = [...new Set(areaListings.map((item) => item.source))];
   const terms = searchText(query).trim().split(/\s+/).filter(Boolean);
   const groups = new Map();
@@ -259,7 +272,8 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
   });
   const selectedCommunity = groups.has(communityKey) ? communityKey : '';
   const results = otherFilters.filter((item) => !selectedCommunity || (communityOf(item).key || unknownCommunity) === selectedCommunity)
-    .sort((a, b) => b.date.localeCompare(a.date) || a.key.localeCompare(b.key));
+    .sort((a, b) => (b.availability?.reviewedAt || 0) - (a.availability?.reviewedAt || 0) ||
+      b.date.localeCompare(a.date) || a.key.localeCompare(b.key));
   const communities = [...groups].sort((a, b) => a[1].name.localeCompare(b[1].name, 'zh-TW'));
   const pageCount = Math.ceil(results.length / pageSize) || 1;
   const currentPage = Math.min(page, pageCount);
@@ -280,6 +294,20 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
     changeFilter(setAreaView, value);
     setCommunityKey('');
     setSource('');
+  }
+
+  async function moveListing(item) {
+    setAvailabilityBusy(true);
+    setLoadError('');
+    try {
+      await catalogRequest(user, { listingKey: item.key, availabilityAction: item.availability ? 'restore' : 'review' });
+      setOpenKey('');
+      await load();
+    } catch (error) {
+      setLoadError(error.message);
+    } finally {
+      setAvailabilityBusy(false);
+    }
   }
 
   async function chooseImport(event) {
@@ -326,6 +354,7 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
         <h1 id="guishan-catalog-title">龜山市場巡查</h1>
         <p>{catalog?.snapshotAt ? `巡查快照 ${taipeiTime.format(new Date(catalog.snapshotAt))}` : '591 屋主租售與四家仲介售屋巡查'}</p>
         {catalog?.autoSync?.lastSuccessAt && <p>最近自動查核 {taipeiTime.format(new Date(catalog.autoSync.lastSuccessAt))}</p>}
+        {catalog?.autoSync?.lastProbeAt && <p>最近一批原始刊登頁查核 {taipeiTime.format(new Date(catalog.autoSync.lastProbeAt))}</p>}
         {catalog?.autoSync?.outcome === 'error' && <p role="status">來源暫時無法同步，保留上次成功取得的快照。</p>}
       </div>
       <button type="button" className="btn ghost" disabled={loading || saving} onClick={() => load()}>重新整理</button>
@@ -347,11 +376,12 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
     {catalog && <>
       <div className="guishan-filters">
         <label>搜尋 <input type="search" value={query} placeholder="案名、社區、路段、格局或編號" onChange={(event) => changeFilter(setQuery, event.target.value)} /></label>
-        {hasAreas && <label>範圍 <select value={currentArea} onChange={(event) => changeArea(event.target.value)}>
-          <option value="a7">A7 已辨識（{a7Listings.length} 筆）</option>
-          <option value="a7-review">A7 待查（{a7Review.length} 筆）</option>
+        <label>範圍 <select value={currentArea} onChange={(event) => changeArea(event.target.value)}>
+          {hasAreas && <option value="a7">A7 已辨識（{a7Listings.length} 筆）</option>}
+          {hasAreas && <option value="a7-review">A7 待查（{a7Review.length} 筆）</option>}
           <option value="all">龜山全區（{listings.length} 筆）</option>
-        </select></label>}
+          <option value="availability">下架待確認（{availabilityReview.length} 筆）</option>
+        </select></label>
         <label>類別 <select value={kind} onChange={(event) => changeFilter(setKind, event.target.value)}>
           <option value="">全部類別</option>
           {Object.entries(types).map(([type, label]) => <option key={type} value={type}>{label}</option>)}
@@ -369,7 +399,8 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
         {currentArea === 'a7' && `${new Set(results.map((item) => communityOf(item).key)).size} 個 A7 社區 · `}
         {results.length} 筆刊登{results.length !== areaListings.length && `／共 ${areaListings.length} 筆`}
       </p>
-      {!results.length && <p>{listings.length ? '沒有符合篩選的刊登。' : '尚未匯入巡查快照。'}</p>}
+      {!results.length && <p>{currentArea === 'availability' && !availabilityReview.length ? '目前沒有下架待確認的刊登。' :
+        listings.length || availabilityReview.length ? '沒有符合篩選的刊登。' : '尚未匯入巡查快照。'}</p>}
       {!!results.length && <ul className="guishan-listings">
         {pageListings.map((item) => {
           const open = openKey === item.key;
@@ -384,7 +415,8 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
               <span className="guishan-listing-source"><strong>{item.source} · {types[item.kind]}</strong><small>{item.date}</small></span>
               <span className="guishan-listing-indicator" aria-hidden="true">{open ? '−' : '+'}</span>
             </button>
-            {open && <ListingDetail item={item} user={user} snapshotAt={catalog.snapshotAt} />}
+            {open && <ListingDetail item={item} user={user} snapshotAt={catalog.snapshotAt}
+              onChangeAvailability={catalog.canImport ? moveListing : undefined} availabilityBusy={availabilityBusy} />}
           </li>;
         })}
       </ul>}

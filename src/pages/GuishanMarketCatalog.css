@@ -124,6 +124,7 @@
 .guishan-listing-detail dt { color: #465e73; }
 .guishan-listing-detail dd { margin: 0; }
 .guishan-listing-summary { white-space: pre-wrap; }
+.guishan-detail-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 .guishan-pagination { justify-content: center; margin: 1rem 0; }
 
 .guishan-doorplates {
