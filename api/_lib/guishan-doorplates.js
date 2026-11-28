@@ -1,6 +1,6 @@
 const { addressLocality, normalize } = require('./cloud-reference');
 const { communities: a7Communities } = require('../../src/lib/a7-community-options.json');
-const a7Doorplates = require('../../property-sync/a7-communities.json');
+const a7Doorplates = require('../../src/lib/a7-communities.json');
 
 const guishan = '龜山區';
 const fallbackRegions = {
