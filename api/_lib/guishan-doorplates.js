@@ -8,6 +8,7 @@ const fallbackRegions = {
 };
 const validDate = /^\d{4}-\d\d-\d\d$/;
 const maxCandidates = 3;
+const layoutFields = ['rooms', 'halls', 'baths'];
 
 function catalogAddress(value, regions) {
   const { city, district, rest } = addressLocality(value, regions);
@@ -56,7 +57,8 @@ function fieldsOfLayout(value) {
 }
 
 function communityName(value) {
-  const literal = String(value || '').trim();
+  const literal = String(value || '').trim()
+    .replace(/\s*[（(](?:內文所述|刊登所述|原文所述|刊登標示|來源標示|屋主提供|案名所述)[）)]$/u, '').trim();
   if (literal.length < 2 || literal.length > 80 || /^(?:無|未知|未公開|未提供|未載明|不適用|其他|待查|待核對|[-—]+|租屋|龜山區)$/.test(literal)) return '';
   return literal;
 }
@@ -105,6 +107,10 @@ function nearbyStreet(original, transaction) {
     (!original.lane || original.lane === transaction.lane) &&
     (!original.alley || original.alley === transaction.alley) &&
     (!original.base || original.base === transaction.base);
+}
+
+function buildingAddress(value, where) {
+  return value.match(/^[^號]+號(?:\s*之\s*[0-9０-９零〇一二三四五六七八九十百]+)?/u)?.[0] || `桃園市龜山區${where.base}`;
 }
 
 function floorLabel(floor) {
@@ -176,7 +182,7 @@ function createGuishanMatcher(snapshot) {
       if (where.floor != null && moveFloor != null && where.floor !== moveFloor) continue;
       const floor = where.floor ?? moveFloor;
       const layout = fieldsOfLayout(row.layout);
-      for (const key of ['rooms', 'halls', 'baths']) {
+      for (const key of layoutFields) {
         if (isKnownNumber(row[key]) && row[key] >= 0) layout[key] = row[key];
       }
       const communityId = lookupDoor(where.base);
@@ -224,16 +230,19 @@ function createGuishanMatcher(snapshot) {
     const index = byLocation(data);
     const choices = (where.road ? index.roads.get(where.road) : index.groups.get(community.key)) || [];
     const found = new Map();
+    const buildings = new Map();
     for (const deal of choices) {
       const row = deal.row;
       if (where.road && !nearbyStreet(where, deal.where)) continue;
       if (hasCommunity && deal.communityId !== community.key) continue;
       if (where.unit && where.unit !== deal.where.unit) continue;
-      if (floor != null && floor !== deal.floor) continue;
+      const otherFloor = floor != null && floor !== deal.floor;
+      if (otherFloor && (!hasCommunity || where.base || deal.floor == null)) continue;
+      const buildingOnly = floor == null || otherFloor;
       if (leaseType && roomType(row.type) && leaseType !== roomType(row.type)) continue;
       const registeredUse = declaredUse ? saleUse(`${row.use || ''} ${row.type || ''}`) : '';
       if (registeredUse && declaredUse !== registeredUse) continue;
-      if (layout.rooms != null && deal.layout.rooms != null && layout.rooms !== deal.layout.rooms) continue;
+      if (layoutFields.some((key) => layout[key] != null && deal.layout[key] != null && layout[key] !== deal.layout[key])) continue;
 
       const parking = isKnownNumber(row.parkingArea) && row.parkingArea > 0 ? row.parkingArea : null;
       const comparableArea = !isKnownNumber(row.area) || (netArea && parking == null) ? null : row.area - (netArea ? parking : 0);
@@ -244,27 +253,32 @@ function createGuishanMatcher(snapshot) {
       const sameHalls = layout.halls != null && layout.halls === deal.layout.halls;
       const sameBaths = layout.baths != null && layout.baths === deal.layout.baths;
       if (!nearBuilding && !areaMatch) continue;
-      if (floor == null && (!areaMatch || !sameRooms || (!sameHalls && !sameBaths))) continue;
-      if (floor != null && !areaMatch && (!sameRooms || (!where.base && !sameHalls && !sameBaths))) continue;
+      if (buildingOnly && (!areaMatch || !sameRooms || (!sameHalls && !sameBaths))) continue;
+      if (!buildingOnly && !areaMatch && (!sameRooms || (!where.base && !sameHalls && !sameBaths))) continue;
 
       const reasons = [where.base ? '同一棟門牌' : hasCommunity ? '同社區' : where.lane ? '同路段及巷弄' : '同路段'];
-      if (floor != null) reasons.push('同樓層');
+      if (!buildingOnly) reasons.push('同樓層');
+      if (otherFloor) reasons.push('其他樓層的實價紀錄');
       if (areaMatch) reasons.push(`${netArea ? '扣車' : ''}坪數差 ${Number(gap.toFixed(2))} 坪`);
       if (sameRooms) reasons.push(`同 ${layout.rooms} 房${sameHalls ? ` ${layout.halls} 廳` : ''}${sameBaths ? ` ${layout.baths} 衛` : ''}`);
-      const key = [deal.where.base, deal.floor ?? '', deal.where.unit].join('|');
-      const score = (floor != null ? 5 : 0) + (areaMatch ? 4 - gap / Math.max(area, 1) : 0) +
+      const key = buildingOnly ? deal.where.base : [deal.where.base, deal.floor ?? '', deal.where.unit].join('|');
+      const score = (areaMatch ? 4 - gap / Math.max(area, 1) : 0) +
         Number(sameRooms) + Number(sameHalls) + Number(sameBaths);
-      const previous = found.get(key);
+      const matches = buildingOnly ? buildings : found;
+      const previous = matches.get(key);
       if (previous && (previous.score > score || (previous.score === score && previous.date >= row.date))) continue;
-      found.set(key, {
-        key, score, address: row.address, date: row.date, floor: floorLabel(deal.floor),
+      matches.set(key, {
+        key, score, address: buildingOnly ? buildingAddress(row.address, deal.where) : row.address,
+        date: row.date, floor: buildingOnly ? '' : floorLabel(deal.floor),
         area: comparableArea > 0 ? comparableArea : null, areaBasis: netArea ? '扣車坪數' : '登錄坪數',
         layout: layoutLabel(deal.layout), price: isKnownNumber(row.price) && row.price > 0 ? row.price : null, reasons,
       });
     }
-    const ranked = [...found.values()].sort((a, b) => b.score - a.score || b.date.localeCompare(a.date) || a.key.localeCompare(b.key));
+    const ranked = [...(found.size ? found : buildings).values()]
+      .sort((a, b) => b.score - a.score || b.date.localeCompare(a.date) || a.key.localeCompare(b.key));
     return {
       ...empty(ranked.length ? 'found' : 'no-match'), total: ranked.length,
+      ...(ranked.length ? { level: found.size ? 'unit' : 'building' } : {}),
       source: { years: data.years || [], publishedDate: data.publishedDate || '', scope: data.scope, stale: Boolean(data.stale) },
       candidates: ranked.slice(0, maxCandidates).map(({ score, ...visible }) => visible),
     };

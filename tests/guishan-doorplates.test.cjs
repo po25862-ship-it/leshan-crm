@@ -27,6 +27,8 @@ test('community grouping prioritizes exact published doorplates and does not tre
   assert.equal(engine.classify({ ...listing, address: '桃園縣龜山鄉示範一路二巷10號', title: '兩房' }).method, 'door');
   assert.equal(engine.classify({ ...listing, address: '示範一路2巷12號', community: '甲乙花園' }).status, 'conflict');
   assert.equal(engine.classify({ ...listing, title: '兩房', community: '刊登社區' }).status, 'listed');
+  assert.equal(engine.classify({ ...listing, title: '兩房', community: '甲乙花園（內文所述）' }).key, 'a');
+  assert.equal(engine.classify({ ...listing, title: '兩房', community: '甲乙花園（二期）' }).name, '甲乙花園（二期）');
 });
 
 test('same-community results preserve separate units and reject a different community, alley, floor, layout or special sale', async () => {
@@ -40,12 +42,33 @@ test('same-community results preserve separate units and reject a different comm
     { ...transaction, address: '桃園市龜山區示範一路2巷10號9樓', floor: '九層' },
     { ...transaction, address: '桃園市龜山區示範一路2巷10號8樓之5', rooms: 1 },
     { ...transaction, address: '桃園市龜山區示範一路2巷10號8樓之6', special: true },
+    { ...transaction, address: '桃園市龜山區示範一路2巷10號8樓之7', baths: 2 },
   ]));
   assert.equal(reply.status, 'found');
+  assert.equal(reply.level, 'unit');
   assert.equal(reply.total, 2);
   assert.equal(reply.candidates[0].date, '2026-08-16');
   assert.ok(reply.candidates[0].reasons.includes('同樓層'));
   assert.equal(Object.hasOwn(reply.candidates[0], 'score'), false);
+});
+
+test('a known community can suggest a comparable building while keeping other floors and units out of the result', async () => {
+  const engine = createGuishanMatcher(reference);
+  const differentFloor = { ...transaction, address: '桃園市龜山區示範一路二巷１０號九樓之２', floor: '九層' };
+  const read = transactions([
+    differentFloor,
+    { ...differentFloor, address: '桃園市龜山區示範一路2巷10號7樓之3', floor: '七層' },
+    { ...differentFloor, address: '桃園市龜山區示範一路2巷12號9樓' },
+  ]);
+  const reply = await engine.candidates(listing, read);
+  assert.equal(reply.level, 'building');
+  assert.equal(reply.total, 1);
+  assert.equal(reply.candidates[0].address, '桃園市龜山區示範一路二巷１０號');
+  assert.equal(reply.candidates[0].floor, '');
+  assert.ok(reply.candidates[0].reasons.includes('其他樓層的實價紀錄'));
+  assert.equal((await engine.candidates({ ...listing, title: '兩房' }, read)).status, 'no-match');
+  assert.equal((await engine.candidates({ ...listing, address: '龜山區示範一路2巷10號' }, read)).status, 'no-match');
+  assert.equal((await engine.candidates(listing, transactions([{ ...differentFloor, baths: 2 }]))).status, 'no-match');
 });
 
 test('road-only comparison needs exact road, floor and comparable area and never rewrites the original address', async () => {

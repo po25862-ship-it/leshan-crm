@@ -79,6 +79,7 @@ function DoorplateComparison({ user, item, snapshotAt }) {
 
   const rental = item.kind === 'rent';
   const matched = result?.candidates || [];
+  const buildingOnly = result?.level === 'building';
   const source = result?.source;
   return <section className="guishan-doorplates" aria-label="實價門牌比對">
     <h2>實價門牌比對</h2>
@@ -92,7 +93,9 @@ function DoorplateComparison({ user, item, snapshotAt }) {
         {source.stale && ' · 沿用上次資料'}
       </p>}
       {matched.length ? <>
-        <p className="guishan-doorplates-meta">{result.total > matched.length ? `共找到 ${result.total} 個門牌，列出線索最相近的 ${matched.length} 個。` : `找到 ${matched.length} 個候選門牌。`}候選仍須核對。</p>
+        <p className="guishan-doorplates-meta">{buildingOnly
+          ? `有 ${result.total} 個可能棟別，列出 ${matched.length} 個供查核。實價紀錄僅作棟別參考。`
+          : `有 ${result.total} 個候選門牌，列出 ${matched.length} 個供查核。`}</p>
         <ol className="guishan-candidates">
           {matched.map((candidate) => <li key={candidate.key}>
             <strong>{candidate.address}</strong>
