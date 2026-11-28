@@ -212,7 +212,7 @@ function createHandler({
         const engine = matchingEngine();
         return res.status(200).json({
           canImport, snapshotAt: current?.snapshotAt || null,
-          properties: readProperties(current).map((listing) => ({ ...listing, communityGroup: engine.classify(listing) })),
+          properties: readProperties(current).map((listing) => ({ ...listing, ...engine.describe(listing) })),
           autoSync: syncEnabled ? { lastSuccessAt: sync.lastSuccessAt || null, outcome: sync.outcome || null } : null,
         });
       }

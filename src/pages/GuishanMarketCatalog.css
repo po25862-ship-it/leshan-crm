@@ -46,7 +46,7 @@
 
 .guishan-filters {
   display: grid;
-  grid-template-columns: minmax(11rem, 2fr) repeat(2, minmax(7rem, 1fr)) minmax(10rem, 1.45fr);
+  grid-template-columns: minmax(11rem, 2fr) minmax(10rem, 1fr) repeat(2, minmax(7rem, 1fr)) minmax(10rem, 1.45fr);
   gap: .75rem;
   margin: 1rem 0;
 }

@@ -1,4 +1,6 @@
 const { addressLocality, normalize } = require('./cloud-reference');
+const { communities: a7Communities } = require('../../src/lib/a7-community-options.json');
+const a7Doorplates = require('../../property-sync/a7-communities.json');
 
 const guishan = '龜山區';
 const fallbackRegions = {
@@ -9,6 +11,8 @@ const fallbackRegions = {
 const validDate = /^\d{4}-\d\d-\d\d$/;
 const maxCandidates = 3;
 const layoutFields = ['rooms', 'halls', 'baths'];
+const a7ReviewRoads = new Set(['文青路', '文青一路', '文青二路', '樂善一路', '樂善二路', '樂善三路', '牛角坡路',
+  '文吉路', '文禾路', '文學路', '樂學路', '文達路', '長慶一街', '長慶二街'].map(normalize));
 
 function catalogAddress(value, regions) {
   const { city, district, rest } = addressLocality(value, regions);
@@ -78,8 +82,8 @@ function compareArea(row, area, netArea, tolerance) {
 
 function communityName(value) {
   const literal = String(value || '').trim()
-    .replace(/\s*[（(](?:內文所述|刊登所述|原文所述|刊登標示|來源標示|屋主提供|案名所述)[）)]$/u, '').trim();
-  if (literal.length < 2 || literal.length > 80 || /^(?:無|未知|未公開|未提供|未載明|不適用|其他|待查|待核對|[-—]+|租屋|龜山區)$/.test(literal)) return '';
+    .replace(/\s*[（(](?:內文所述|刊登所述|原文所述|刊登標示|來源標示|屋主提供|案名所述|依標題|依案名)[）)]$/u, '').trim();
+  if (literal.length < 2 || literal.length > 80 || /^(?:無|無社區|未知|未公開|未提供|未載明|未列|未揭露|未辨識|不適用|其他|待查|待核對|[-—]+|租屋|龜山區)$/.test(literal)) return '';
   return literal;
 }
 
@@ -122,6 +126,22 @@ function guessFromTitle(title, aliases) {
   return new Set(independent.flatMap(({ ids }) => [...ids]));
 }
 
+function exactNamesInDetails(details, aliases) {
+  const hits = new Set();
+  for (const line of String(details || '').split(/\r?\n/)) {
+    const structuredLine = /^(?:看屋與其他|設備與格局)[：:]/.test(line);
+    const text = structuredLine ? line.replace(/^[^：:]+[：:]/, '') : line;
+    for (const field of text.split(/[；;]/)) {
+      const declared = field.trim().match(/^(?:社區(?:名稱|案名)?|建案(?:名稱)?)[：:]\s*(.+)$/);
+      if (!declared && !structuredLine) continue;
+      const key = nameKey(communityName(declared?.[1] || field));
+      if (!declared && key.length < 3) continue;
+      for (const id of aliases.get(key) || []) hits.add(id);
+    }
+  }
+  return hits;
+}
+
 function nearbyStreet(original, transaction) {
   return original.road === transaction.road &&
     (!original.lane || original.lane === transaction.lane) &&
@@ -148,11 +168,13 @@ function sourceLabel(data) {
     scope: data.scope, stale: Boolean(data.stale) };
 }
 
-function createGuishanMatcher(snapshot) {
+function createGuishanMatcher(snapshot, a7 = { communities: a7Communities, doorplates: a7Doorplates }) {
   const regions = snapshot?.regions || fallbackRegions;
   const entries = new Map(Object.entries(snapshot?.communities || {}).filter(([, entry]) => entry.district === guishan));
   const knownDoors = snapshot?.doors || {};
   const aliases = new Map();
+  const a7Groups = new Set();
+  const a7Doors = new Map();
   const indexedDeals = new WeakMap();
   const indexedPresales = new WeakMap();
 
@@ -163,10 +185,31 @@ function createGuishanMatcher(snapshot) {
   }
   for (const [alias, ids] of Object.entries(snapshot?.names || {})) addAlias(alias, ids);
   for (const [id, entry] of entries) addAlias(entry.community.name, [id]);
+  for (const { name, aliases: alternateNames } of a7.communities) {
+    const key = nameKey(name);
+    const existing = aliases.get(key);
+    if (!key || existing?.size > 1) continue;
+    const id = existing?.size === 1 ? [...existing][0] : `a7:${key}`;
+    if (!entries.has(id)) entries.set(id, { district: guishan, community: { name, zone: 'A7' } });
+    a7Groups.add(id);
+    for (const alias of [name, ...name.split('／'), ...(alternateNames || [])]) addAlias(alias, [id]);
+  }
+  for (const { name, streets } of a7.doorplates) {
+    const ids = aliases.get(nameKey(name));
+    if (ids?.size !== 1) continue;
+    for (const [street, numbers] of Object.entries(streets)) {
+      for (const number of numbers) {
+        const { base } = catalogAddress(`${street}${number}號`, regions);
+        if (base) a7Doors.set(base, new Set([...(a7Doors.get(base) || []), ...ids]));
+      }
+    }
+  }
 
   function lookupDoor(base) {
     const id = knownDoors[`${guishan}|${base}`];
-    return id != null && entries.has(String(id)) ? String(id) : '';
+    if (id != null && entries.has(String(id))) return String(id);
+    const candidates = a7Doors.get(base);
+    return candidates?.size === 1 ? [...candidates][0] : '';
   }
 
   function classify(listing, where = catalogAddress(listing.address, regions)) {
@@ -188,12 +231,37 @@ function createGuishanMatcher(snapshot) {
     }
     if (declared) return { status: 'listed', method: 'listed', name: declared, key: `listed:${nameKey(declared)}` };
     if (fromTitle.size === 1) return matched([...fromTitle][0], 'title');
-    return fromTitle.size ? conflict : { status: 'unknown', name: '' };
+    if (fromTitle.size) return conflict;
+    const fromDetails = exactNamesInDetails(listing.summary, aliases);
+    if (fromDetails.size === 1) return matched([...fromDetails][0], 'details');
+    return fromDetails.size ? conflict : { status: 'unknown', name: '' };
 
     function matched(id, method) {
       const { name, zone } = entries.get(id).community;
       return { status: 'matched', key: id, name, method, zone };
     }
+  }
+
+  function area(listing, community, where) {
+    if (where.outside) return { status: 'other' };
+    const zone = String(community.zone || '').normalize('NFKC').trim();
+    if (community.status === 'matched') {
+      const station = /^A(\d+)/i.exec(zone)?.[1];
+      if (station === '7' || (!station && a7Groups.has(community.key))) return { status: 'a7' };
+      if (station) return { status: 'other' };
+    }
+    if (a7ReviewRoads.has(where.road)) return { status: 'a7-review', reason: '刊登地址落在 A7 巡查路段' };
+    const title = String(listing.title || '').normalize('NFKC');
+    if (/\bA7\b|體育大學站/i.test(title) && !/\bA(?:8|9|10)\b/i.test(title)) {
+      return { status: 'a7-review', reason: '刊登案名提到 A7' };
+    }
+    return { status: 'other' };
+  }
+
+  function describe(listing) {
+    const where = catalogAddress(listing.address, regions);
+    const communityGroup = classify(listing, where);
+    return { communityGroup, marketArea: area(listing, communityGroup, where) };
   }
 
   function byLocation(data) {
@@ -281,6 +349,7 @@ function createGuishanMatcher(snapshot) {
       if (previous && (previous.score > score || (previous.score === score && previous.date >= row.date))) continue;
       matches.set(key, {
         key, score, address: buildingOnly ? buildingAddress(row.address, deal.where) : row.address,
+        communityName: entries.get(deal.communityId)?.community.name || '',
         date: row.date, floor: buildingOnly ? '' : floorLabel(deal.floor),
         area: comparableArea, areaBasis: netArea ? '扣車坪數' : '登錄坪數',
         layout: layoutLabel(deal.layout), price: isKnownNumber(row.price) && row.price > 0 ? row.price : null, reasons,
@@ -407,7 +476,7 @@ function createGuishanMatcher(snapshot) {
     return { ...result, presale };
   }
 
-  return { classify, candidates };
+  return { classify, describe, candidates };
 }
 
 module.exports = { createGuishanMatcher };

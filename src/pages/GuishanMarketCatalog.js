@@ -12,7 +12,7 @@ const taipeiTime = new Intl.DateTimeFormat('zh-TW', {
 const pageSize = 25;
 const refreshInterval = 5 * 60 * 1000;
 const unknownCommunity = 'awaiting-community';
-const communityMethods = { door: '刊登門牌比對', listed: '刊登社區名稱', title: '案名比對' };
+const communityMethods = { door: '刊登門牌比對', listed: '刊登社區名稱', title: '案名比對', details: '刊登內文比對' };
 const comparisonMessages = {
   conflict: '刊登的地址、樓層或社區線索有衝突，需先核對。',
   insufficient: '可用的路段、樓層、坪數或格局線索不足，暫無法縮小門牌範圍。',
@@ -148,6 +148,8 @@ function DoorplateComparison({ user, item, snapshotAt }) {
               candidate.area != null ? `${candidate.areaBasis} ${numbers.format(candidate.area)} 坪` : '',
               candidate.price != null ? `${rental ? '登錄月租' : '成交總價'} ${numbers.format(rental ? candidate.price : candidate.price / 10000)} ${rental ? '元' : '萬'}` : '',
             ].filter(Boolean).join(' · ')}</p>
+            {result.community?.status !== 'matched' && candidate.communityName &&
+              <p className="guishan-doorplates-meta">實價地址對應 {candidate.communityName}</p>}
             <ul aria-label="比對依據">{candidate.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
           </li>)}
         </ol>
@@ -164,6 +166,7 @@ function ListingDetail({ item, user, snapshotAt }) {
   const lines = [
     ['刊登編號', item.id], ['刊登地址', item.address],
     ['社區', community.name ? `${community.name}${community.method ? `（${communityMethods[community.method]}）` : ''}` : '待辨識'],
+    ['A7 待查線索', item.marketArea?.reason],
     ['格局', item.layout], ['樓層', item.floor],
     ['首次發現', item.date], ['最近看到', item.lastSeen], ['刊登時間', item.publication],
     ['車位金額', item.parking === null ? '' : `${numbers.format(item.parking)} 萬元`],
@@ -186,6 +189,7 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [query, setQuery] = useState('');
+  const [areaView, setAreaView] = useState('a7');
   const [kind, setKind] = useState('');
   const [source, setSource] = useState('');
   const [communityKey, setCommunityKey] = useState('');
@@ -228,10 +232,15 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
   }, [load]);
 
   const listings = catalog?.properties || [];
-  const sources = [...new Set(listings.map((item) => item.source))];
+  const a7Listings = listings.filter((item) => item.marketArea?.status === 'a7');
+  const a7Review = listings.filter((item) => item.marketArea?.status === 'a7-review');
+  const hasAreas = listings.some((item) => item.marketArea);
+  const currentArea = hasAreas ? areaView : 'all';
+  const areaListings = currentArea === 'a7' ? a7Listings : currentArea === 'a7-review' ? a7Review : listings;
+  const sources = [...new Set(areaListings.map((item) => item.source))];
   const terms = searchText(query).trim().split(/\s+/).filter(Boolean);
   const groups = new Map();
-  const otherFilters = listings.filter((item) => {
+  const otherFilters = areaListings.filter((item) => {
     const community = communityOf(item);
     const key = community.key || unknownCommunity;
     if (!groups.has(key)) groups.set(key, { name: community.name || '待辨識社區', count: 0 });
@@ -258,6 +267,12 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
   function changePage(nextPage) {
     setPage(nextPage);
     setOpenKey('');
+  }
+
+  function changeArea(value) {
+    changeFilter(setAreaView, value);
+    setCommunityKey('');
+    setSource('');
   }
 
   async function chooseImport(event) {
@@ -325,6 +340,11 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
     {catalog && <>
       <div className="guishan-filters">
         <label>搜尋 <input type="search" value={query} placeholder="案名、社區、路段或編號" onChange={(event) => changeFilter(setQuery, event.target.value)} /></label>
+        {hasAreas && <label>範圍 <select value={currentArea} onChange={(event) => changeArea(event.target.value)}>
+          <option value="a7">A7 已辨識（{a7Listings.length} 筆）</option>
+          <option value="a7-review">A7 待查（{a7Review.length} 筆）</option>
+          <option value="all">龜山全區（{listings.length} 筆）</option>
+        </select></label>}
         <label>類別 <select value={kind} onChange={(event) => changeFilter(setKind, event.target.value)}>
           <option value="">全部類別</option>
           {Object.entries(types).map(([type, label]) => <option key={type} value={type}>{label}</option>)}
@@ -338,7 +358,10 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
           {communities.map(([key, group]) => <option key={key} value={key}>{group.name}（{group.count}）</option>)}
         </select></label>
       </div>
-      <p className="guishan-count" aria-live="polite">{results.length} 筆刊登{results.length !== listings.length && `／共 ${listings.length} 筆`}</p>
+      <p className="guishan-count" aria-live="polite">
+        {currentArea === 'a7' && `${new Set(results.map((item) => communityOf(item).key)).size} 個 A7 社區 · `}
+        {results.length} 筆刊登{results.length !== areaListings.length && `／共 ${areaListings.length} 筆`}
+      </p>
       {!results.length && <p>{listings.length ? '沒有符合篩選的刊登。' : '尚未匯入巡查快照。'}</p>}
       {!!results.length && <ul className="guishan-listings">
         {pageListings.map((item) => {

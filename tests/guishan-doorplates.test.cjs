@@ -31,6 +31,27 @@ test('community grouping prioritizes exact published doorplates and does not tre
   assert.equal(engine.classify({ ...listing, title: '兩房', community: '甲乙花園（二期）' }).name, '甲乙花園（二期）');
 });
 
+test('A7 prioritizes verified communities and recognizes explicit detail fields while keeping road and station clues pending', () => {
+  const engine = createGuishanMatcher(reference, {
+    communities: [{ name: '示範新社區', aliases: ['示範花園'] }],
+    doorplates: [{ name: '示範新社區', streets: { 文青二路: [100, 102] } }],
+  });
+  const unknown = { ...listing, title: '有陽台的兩房', address: '桃園市龜山區文青二路', community: '未列' };
+  const byDoor = engine.describe({ ...unknown, address: '龜山區文青二路100號' });
+  assert.equal(byDoor.marketArea.status, 'a7');
+  assert.equal(byDoor.communityGroup.name, '示範新社區');
+  assert.equal(byDoor.communityGroup.method, 'door');
+  const byDetails = engine.describe({ ...unknown, summary: '看屋與其他：待約帶看；示範花園；開價未載' });
+  assert.equal(byDetails.marketArea.status, 'a7');
+  assert.equal(byDetails.communityGroup.method, 'details');
+  const areaOnly = engine.describe({ ...unknown, summary: '交通與生活：隔壁是示範花園' });
+  assert.equal(areaOnly.communityGroup.status, 'unknown');
+  assert.equal(areaOnly.marketArea.status, 'a7-review');
+  assert.equal(engine.describe({ ...unknown, address: '', title: '近 A7 站的兩房' }).marketArea.status, 'a7-review');
+  assert.equal(engine.describe({ ...unknown, community: '丙丁花園', title: '交通方便近 A7' }).marketArea.status, 'other');
+  assert.equal(engine.describe({ ...unknown, address: '新北市林口區文青二路' }).marketArea.status, 'other');
+});
+
 test('same-community results preserve separate units and reject a different community, alley, floor, layout or special sale', async () => {
   const engine = createGuishanMatcher(reference);
   const reply = await engine.candidates(listing, transactions([
