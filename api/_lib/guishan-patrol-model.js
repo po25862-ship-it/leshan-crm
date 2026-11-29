@@ -83,6 +83,43 @@ function splitMembership(plan, keys) {
   };
 }
 
+function suggestDuplicateGroups(groups, byKey, facts, isolated) {
+  const buckets = new Map();
+  for (const group of groups) {
+    const key = group.keys.find((member) => {
+      const item = facts.get(member);
+      return !isolated.has(member) && !item.outside && item.community && item.floor != null && item.rooms != null && item.area > 0;
+    });
+    if (!key) continue;
+    const item = facts.get(key);
+    const bucketKey = [item.purpose, item.community, item.floor, item.rooms, item.net].join('|');
+    if (!buckets.has(bucketKey)) buckets.set(bucketKey, []);
+    buckets.get(bucketKey).push({ key, group, item });
+  }
+
+  const suggestions = [];
+  for (const bucket of buckets.values()) {
+    // Check every member so a vague listing cannot bridge two conflicting units.
+    const clusters = [];
+    bucket.sort((a, b) => Number(!a.group.activeCount) - Number(!b.group.activeCount) ||
+      a.item.area - b.item.area || a.key.localeCompare(b.key));
+    for (const member of bucket) {
+      const cluster = clusters.find((list) => list.every((other) => probableSameUnit(member.item, other.item)));
+      if (cluster) cluster.push(member);
+      else clusters.push([member]);
+    }
+    for (const cluster of clusters) {
+      if (cluster.length < 2 || !cluster.some(({ group }) => group.activeCount)) continue;
+      const keys = cluster.map(({ key }) => key);
+      const memberKeys = cluster.flatMap(({ group }) => group.keys)
+        .sort((a, b) => Number(Boolean(byKey.get(a).availability)) - Number(Boolean(byKey.get(b).availability)));
+      const areas = cluster.map(({ item }) => item.area);
+      suggestions.push({ keys, memberKeys, areaDifference: Number((Math.max(...areas) - Math.min(...areas)).toFixed(2)) });
+    }
+  }
+  return suggestions;
+}
+
 function buildGroups(rows, plan, matcher) {
   const byKey = new Map(rows.map((row) => [row.key, row]));
   const facts = new Map(rows.map((row) => [row.key, listingProfile(row, matcher)]));
@@ -134,33 +171,7 @@ function buildGroups(rows, plan, matcher) {
     ));
   }
 
-  const buckets = new Map();
-  for (const row of rows) {
-    const item = facts.get(row.key);
-    if (row.availability || isolated.has(row.key) || !item.community || item.floor == null || item.rooms == null || !(item.area > 0)) continue;
-    const signature = [item.purpose, item.community, item.floor, item.rooms, item.net].join('|');
-    if (!buckets.has(signature)) buckets.set(signature, []);
-    buckets.get(signature).push(row);
-  }
-  const suggestions = [];
-  const suggested = new Set();
-  for (const bucket of buckets.values()) {
-    bucket.sort((a, b) => facts.get(a.key).area - facts.get(b.key).area);
-    for (let i = 0; i < bucket.length; i++) {
-      const a = bucket[i], left = facts.get(a.key);
-      for (let j = i + 1; j < bucket.length; j++) {
-        const b = bucket[j], right = facts.get(b.key);
-        if (!closeArea(left, right)) break;
-        const ga = assigned.get(a.key), gb = assigned.get(b.key);
-        if (ga.id === gb.id || !probableSameUnit(left, right)) continue;
-        const pair = [ga.id, gb.id].sort().join('|');
-        if (suggested.has(pair)) continue;
-        suggested.add(pair);
-        suggestions.push({ keys: [a.key, b.key], areaDifference: Number(Math.abs(left.area - right.area).toFixed(2)) });
-      }
-    }
-  }
-  return { groups, suggestions, assigned, facts };
+  return { groups, suggestions: suggestDuplicateGroups(groups, byKey, facts, isolated), assigned, facts };
 }
 
 function normalizedInternalLayout(value) {

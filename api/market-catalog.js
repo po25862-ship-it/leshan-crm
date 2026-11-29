@@ -165,18 +165,21 @@ async function refreshCatalog(db, doc, meta, credentials, source, notified) {
     const imported = await saveSnapshot(db, doc, next, 'scheduled-guishan-source', true);
     result = { lastAttemptAt, lastSuccessAt: Date.now(), outcome: next.partial ? 'partial' : 'ok', imported };
     console.info('guishan_catalog_sync', { imported, count: next.count, snapshotAt: next.snapshotAt, partial: next.partial });
-    if (lastAttemptAt - (checked.lastProbeAt || 0) >= autoCheckInterval) {
-      try {
-        const current = (await doc.get()).data();
-        probed = { snapshotAt: current.snapshotAt, ...await probeListings(readProperties(current), checked, lastAttemptAt) };
-      } catch (error) {
-        console.warn('guishan_listing_check_failed', { reason: error.name });
-      }
-    }
   } catch (error) {
     result = { lastAttemptAt, outcome: 'error', imported: false };
     const reason = error.syncIssue || (error.name === 'Error' && /^catalog_[a-z\d_]+$/.test(error.message) ? error.message : error.name);
     console.warn('guishan_catalog_sync_failed', { status: error.statusCode, reason });
+  }
+  if (lastAttemptAt - (checked.lastProbeAt || 0) >= autoCheckInterval) {
+    try {
+      const current = (await doc.get()).data();
+      if (current) {
+        const { active } = await readCatalogAvailability(doc, readProperties(current));
+        probed = { snapshotAt: current.snapshotAt, ...await probeListings(active, checked, lastAttemptAt) };
+      }
+    } catch (error) {
+      console.warn('guishan_listing_check_failed', { reason: error.name });
+    }
   }
   return db.runTransaction(async (transaction) => {
     const latest = (await transaction.get(meta)).data() || {};

@@ -67,6 +67,33 @@ test('internal reminders prove exact cases using source links or published unit 
   assert.equal(results[separate.key], undefined);
 });
 
+test('four matching listings produce one suggestion and retain off-market members', () => {
+  const common = { address: '龜山區示範一路2巷', area: 35.83 };
+  const sources = [
+    row('1', { ...common, availability: { reason: 'unreachable', reviewedAt: now } }),
+    row('2', { ...common, availability: { reason: 'unreachable', reviewedAt: now } }),
+    row('3', { ...common, availability: { reason: 'unreachable', reviewedAt: now } }),
+    row('4', common),
+  ];
+  const model = buildGroups(sources, plan, matcher);
+  assert.equal(model.groups.length, 4);
+  assert.equal(model.suggestions.length, 1);
+  assert.deepEqual(model.suggestions[0].memberKeys, [sources[3].key, ...sources.slice(0, 3).map((item) => item.key)]);
+  assert.equal(model.suggestions[0].areaDifference, 0);
+  assert.equal(buildGroups(sources.map((item) => ({ ...item, availability: { reason: 'manual', reviewedAt: now } })), plan, matcher).suggestions.length, 0);
+});
+
+test('a listing with an undisclosed door cannot join listings with two different explicit units', () => {
+  const a = row('1');
+  const b = row('2', { address: '龜山區示範一路2巷' });
+  const c = row('3', { address: '龜山區示範一路2巷10號8樓之3' });
+  const model = buildGroups([a, b, c], plan, matcher);
+  assert.equal(model.suggestions.length, 1);
+  assert.equal(model.suggestions[0].memberKeys.length, 2);
+  assert.ok(model.suggestions[0].memberKeys.includes(b.key));
+  assert.ok(!(model.suggestions[0].memberKeys.includes(a.key) && model.suggestions[0].memberKeys.includes(c.key)));
+});
+
 test('a scheduled snapshot records actual changes and keeps sale inventory separate from rentals', () => {
   const reduce = row('1', { price: 1380 });
   const raise = row('2', { price: 1350 });

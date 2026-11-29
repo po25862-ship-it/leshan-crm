@@ -185,7 +185,8 @@ function RecordPicker({ rows, selected, onChoose, limit, allowPending = false })
 function Duplicates({ data, rows, area, setArea, act, busy, track }) {
   const [selected, setSelected] = useState([]);
   const [limit, setLimit] = useState(20);
-  const suggestions = data.suggestions.filter(({ keys }) => keys.some((key) => areaFilter(rows.get(key)?.marketArea?.status, area)));
+  const suggestions = data.suggestions.filter(({ keys, memberKeys = keys }) =>
+    memberKeys.some((key) => areaFilter(rows.get(key)?.marketArea?.status, area)));
   const groups = data.groups.filter((group) => group.keys.length > 1 && areaFilter(group.areaStatus, area));
   function choose(key) {
     setSelected((values) => values.includes(key) ? values.filter((item) => item !== key) : [...values, key]);
@@ -200,14 +201,20 @@ function Duplicates({ data, rows, area, setArea, act, busy, track }) {
       <RecordPicker rows={rows} selected={selected} onChoose={choose} limit={20} allowPending />
       <button type="button" className="btn primary" disabled={busy || selected.length < 2} onClick={() => merge(selected)}>確認合併 {selected.length} 筆</button>
     </details>}
-    <h2>疑似同戶（{suggestions.length}）</h2>
+    <h2>疑似同戶（{suggestions.length} 組）</h2>
     {!suggestions.length && <p>目前沒有需核對的同戶候選。</p>}
-    <div className="patrol-cards">{suggestions.slice(0, limit).map(({ keys, areaDifference }) => <article className="patrol-card" key={keys.join('|')}>
-      <header className="patrol-card-header"><strong>{place(rows.get(keys[0]))} · 同樓層 · 總坪差 {numbers.format(areaDifference)} 坪</strong>
-        {data.canManage && <button type="button" className="btn ghost" disabled={busy} onClick={() => merge(keys)}>確認同戶並合併</button>}
-      </header>
-      <Members keys={keys} rows={rows} />
-    </article>)}</div>
+    <div className="patrol-cards">{suggestions.slice(0, limit).map(({ keys, memberKeys = keys, areaDifference }) => {
+      const pendingCount = memberKeys.filter((key) => rows.get(key)?.availability).length;
+      return <article className="patrol-card" key={keys.join('|')}>
+        <header className="patrol-card-header">
+          <div><strong>{place(rows.get(memberKeys[0]))} · 同樓層 · 總坪差 {numbers.format(areaDifference)} 坪</strong>
+            <p>{memberKeys.length - pendingCount} 筆原刊登仍在巡查 · {pendingCount} 筆下架待確認</p>
+          </div>
+          {data.canManage && <button type="button" className="btn ghost" disabled={busy} onClick={() => merge(keys)}>確認同戶並合併</button>}
+        </header>
+        <Members keys={memberKeys} rows={rows} />
+      </article>;
+    })}</div>
     <h2>已合併（{groups.length} 戶）</h2>
     {!groups.length && <p>這個範圍目前沒有已合併的刊登。</p>}
     <div className="patrol-cards">{groups.slice(0, limit).map((group) => <article key={group.id} className="patrol-card">
@@ -227,7 +234,8 @@ function Members({ keys, rows, split, busy }) {
     const row = rows.get(key);
     return row && <li key={key}>
       <div><RowLink listingKey={key}>{row.title}</RowLink>
-        <p>{[row.source, row.floor, row.layout, row.areaText || size(row.area), money(row.price, row.kind), row.availability && '下架待確認'].filter(Boolean).join(' · ')}</p>
+        <p>{[[row.source, row.id].filter(Boolean).join(' #'), row.floor, row.layout, row.areaText || size(row.area), money(row.price, row.kind)].filter(Boolean).join(' · ')}</p>
+        {row.availability && <span className="patrol-badge patrol-event-pending">下架待確認</span>}
       </div>
       <ListingSource row={row} />
       {split && <button type="button" onClick={() => split(key)} className="btn ghost" disabled={busy}>拆回單筆</button>}

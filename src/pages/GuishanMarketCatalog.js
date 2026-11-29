@@ -19,6 +19,7 @@ const unknownCommunity = 'awaiting-community';
 const availabilityReasons = {
   snapshot: '較新的來源快照未收錄',
   unreachable: '原始刊登頁兩次回報找不到',
+  'source-removed': '原始刊登頁已標示下架',
   manual: '手動移入',
 };
 const communityMethods = { door: '刊登門牌比對', listed: '刊登社區名稱', title: '案名比對', details: '刊登內文比對' };

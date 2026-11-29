@@ -1,6 +1,11 @@
 const repeatInterval = 10 * 60 * 1000;
 const evidenceLifetime = 7 * 24 * 60 * 60 * 1000;
 const probeLimit = 12;
+const maxPageHeadBytes = 64 * 1024;
+const removedPageTitles = {
+  永慶: /^物件已下架\s*[|｜-]\s*永慶房仲網$/,
+  信義: /^頁面不存在\s*[-–—|｜]\s*信義房屋$/,
+};
 
 // A partial source group is insufficient evidence that any of its listings disappeared.
 function missingFromComparableSnapshot(before, after) {
@@ -24,7 +29,7 @@ function reviewEntry(listing, reason, reviewedAt, status = 'review') {
 function currentAvailability(entry, listing) {
   if (!entry || entry.status !== 'review' || (entry.reason === 'snapshot' && listing)) return null;
   const seen = listing?.lastSeen;
-  if (entry.reason === 'unreachable' && seen && seen > entry.listing.lastSeen &&
+  if (['unreachable', 'source-removed'].includes(entry.reason) && seen && seen > entry.listing.lastSeen &&
       Date.parse(seen.replace(' ', 'T') + ':00+08:00') > entry.reviewedAt) return null;
   return { reason: entry.reason, reviewedAt: entry.reviewedAt };
 }
@@ -42,6 +47,32 @@ function listingEndpoint({ source, kind, id }) {
   return endpoints[`${source}:${kind}`] || null;
 }
 
+async function readPageTitle(body) {
+  if (!body) return '';
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let remaining = maxPageHeadBytes;
+  let head = '';
+  try {
+    while (remaining > 0) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      head += decoder.decode(value.subarray(0, remaining), { stream: true });
+      const title = /<title\b[^>]*>([^<]{1,300})<\/title\s*>/i.exec(head);
+      if (title) return title[1].replace(/&nbsp;/gi, ' ').replace(/&#(x[\da-f]{1,6}|\d{1,7});/gi, (entity, code) => {
+        const point = Number(code[0].toLowerCase() === 'x' ? '0' + code : code);
+        return point <= 0x10ffff ? String.fromCodePoint(point) : entity;
+      }).trim();
+      if (/<\/head\s*>/i.test(head)) break;
+      remaining -= value.length;
+    }
+    return '';
+  } finally {
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
 async function checkListing(listing, request = fetch) {
   const endpoint = listingEndpoint(listing);
   if (!endpoint) return 'unknown';
@@ -54,8 +85,18 @@ async function checkListing(listing, request = fetch) {
       redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(2500),
       headers: { Accept: 'text/html' },
     });
+    const missing = [404, 410].includes(response.status);
+    const removedTitle = removedPageTitles[listing.source];
+    if ((response.ok || missing) && removedTitle) {
+      let title;
+      try { title = await readPageTitle(response.body); } catch { title = ''; }
+      if (removedTitle.test(title)) return 'removed';
+      if (missing) return 'missing';
+      if (!title || /captcha|access denied|just a moment|驗證|拒絕存取/i.test(title)) return 'unknown';
+      return 'available';
+    }
     if (response.body) void response.body.cancel().catch(() => {});
-    if (response.status === 404 || response.status === 410) return 'missing';
+    if (missing) return 'missing';
     return response.ok ? 'available' : 'unknown';
   } catch {
     return 'unknown';
@@ -78,14 +119,17 @@ async function probeListings(listings, previous, now, check = checkListing) {
   const reviews = [];
   selected.forEach((listing, index) => {
     const verdict = results[index];
-    if (verdict === 'available') delete evidence[listing.key];
-    if (verdict !== 'missing') return;
-    if (evidence[listing.key] === undefined) {
+    if (verdict === 'available') {
+      delete evidence[listing.key];
+      return;
+    }
+    if (verdict !== 'missing' && verdict !== 'removed') return;
+    if (verdict === 'missing' && evidence[listing.key] === undefined) {
       evidence[listing.key] = now;
       return;
     }
     delete evidence[listing.key];
-    reviews.push(reviewEntry(listing, 'unreachable', now));
+    reviews.push(reviewEntry(listing, verdict === 'removed' ? 'source-removed' : 'unreachable', now));
   });
   return { reviews, probeEvidence: evidence, probeCursor: batch.at(-1)?.key || cursor, lastProbeAt: selected.length ? now : previous.lastProbeAt || null };
 }

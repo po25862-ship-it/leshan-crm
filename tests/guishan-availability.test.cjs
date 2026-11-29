@@ -15,16 +15,32 @@ test('snapshot absences are recorded only for a source and type with comparable 
   assert.deepEqual(missingFromComparableSnapshot(rows, rows.slice(4)), []);
 });
 
-test('only a canonical original listing URL returning 404 or 410 gives missing evidence', async () => {
+test('only the canonical listing URL provides status evidence', async () => {
   const status = (value) => async (url, options) => {
     assert.equal(url, listing.url);
     assert.equal(options.redirect, 'manual');
-    return { status: value, ok: value === 200 };
+    return new Response('<html><head><title>兩房平車 | 永慶不動產</title></head></html>', { status: value });
   };
   for (const code of [404, 410]) assert.equal(await checkListing(listing, status(code)), 'missing');
   for (const code of [302, 403, 429, 503]) assert.equal(await checkListing(listing, status(code)), 'unknown');
   assert.equal(await checkListing(listing, status(200)), 'available');
   assert.equal(await checkListing({ ...listing, url: 'https://buy.yungching.com.tw/' }, () => assert.fail()), 'unknown');
+});
+
+test('explicit Yongching and Sinyi removal pages are detected even when the page can be opened', async () => {
+  const page = (title, extras = '', status = 200) => async () =>
+    new Response('<html><head><title>' + title + '</title></head><body>' + extras + '</body></html>', { status });
+  assert.equal(await checkListing(listing, page('物件已下架 | 永慶房仲網', '推薦另一筆仍可開啟的物件')), 'removed');
+  assert.equal(await checkListing(listing, page('物件已下架 &#124;&nbsp;永慶房仲網')), 'removed');
+  assert.equal(await checkListing(listing, page('兩房平車 | 永慶不動產', '<a>其他物件已下架</a>')), 'available');
+  assert.equal(await checkListing(listing, page('Just a moment...')), 'unknown');
+  assert.equal(await checkListing(listing, page('網站存取驗證')), 'unknown');
+  const sinyi = { source: '信義', kind: 'agency', id: 'AB12', url: 'https://www.sinyi.com.tw/buy/house/AB12?breadcrumb=list' };
+  assert.equal(await checkListing(sinyi, page('頁面不存在 - 信義房屋', '', 404)), 'removed');
+  assert.equal(await checkListing(sinyi, page('頁面不存在 - 信義房屋')), 'removed');
+  const verified = await probeListings([listing], {}, now, async () => 'removed');
+  assert.equal(verified.reviews[0].reason, 'source-removed');
+  assert.deepEqual(verified.probeEvidence, {});
 });
 
 test('a listing needs two separate missing responses and a successful response resets the count', async () => {
