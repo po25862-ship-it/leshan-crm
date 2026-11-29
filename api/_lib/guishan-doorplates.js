@@ -306,6 +306,23 @@ function createGuishanMatcher(snapshot, a7 = { communities: [...a7Communities, .
     return { communityGroup, marketArea: area(listing, communityGroup, where) };
   }
 
+  function identity(listing) {
+    const where = catalogAddress(listing.address, regions);
+    const community = listing.communityGroup || classify(listing, where);
+    const reportedFloor = singleFloor(listing.floor);
+    const floorConflict = where.floor != null && reportedFloor != null && where.floor !== reportedFloor;
+    return {
+      community: community.status === 'conflict' || where.outside ? '' : community.key || '',
+      road: where.road || '',
+      base: where.ambiguous ? '' : where.base,
+      floor: floorConflict ? null : where.floor ?? reportedFloor,
+      addressFloor: floorConflict ? null : where.floor ?? null,
+      unit: where.unit || '',
+      outside: where.outside || where.ambiguous || floorConflict,
+      ...fieldsOfLayout(listing.layout),
+    };
+  }
+
   function byLocation(data) {
     if (indexedDeals.has(data)) return indexedDeals.get(data);
     const roads = new Map();
@@ -532,7 +549,21 @@ function createGuishanMatcher(snapshot, a7 = { communities: [...a7Communities, .
     return { ...result, presale };
   }
 
-  return { classify, describe, candidates };
+  async function communitySales(key, readRealPrice, rooms = null) {
+    if (!entries.has(key)) return { sales: [], source: null };
+    const data = await readRealPrice('sale');
+    if (!data) return { sales: [], source: null };
+    const since = new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10);
+    const records = (byLocation(data).groups.get(key) || []).filter(({ row, layout }) =>
+      row.date >= since && Number(row.price) > 0 && (rooms === null || layout.rooms === rooms));
+    const unique = [...new Map(records.map(({ row, where, floor, layout }) => {
+      const key = [where.base, floor, where.unit, row.date, row.price].join('|');
+      return [key, { key, date: row.date, floor: floorLabel(floor), rooms: layout.rooms, area: row.area, price: row.price }];
+    })).values()].sort((a, b) => b.date.localeCompare(a.date));
+    return { count: unique.length, sales: unique.slice(0, 8), source: sourceLabel(data) };
+  }
+
+  return { classify, describe, identity, candidates, communitySales };
 }
 
 module.exports = { createGuishanMatcher };

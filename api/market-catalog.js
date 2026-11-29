@@ -7,6 +7,8 @@ const { getMarketReferenceSnapshot } = require('./_lib/market-reference');
 const { createGuishanMatcher } = require('./_lib/guishan-doorplates');
 const { loadGuishanRealPrice } = require('./_lib/guishan-real-price');
 const { currentAvailability, missingFromComparableSnapshot, probeListings, reviewEntry } = require('./_lib/guishan-availability');
+const { diffCatalog, eventFor } = require('./_lib/guishan-patrol-model');
+const { changePatrolWorkbench, readPatrolTimeline, readPatrolWorkbench, writePatrolEvents } = require('./_lib/guishan-patrol-workbench');
 
 const autoCheckInterval = 5 * 60 * 1000;
 const maxUncompressedBytes = 5_000_000;
@@ -110,15 +112,17 @@ async function saveSnapshot(db, doc, next, importedBy, automatic = false) {
       if (current.checksum === next.checksum) return false;
       throw fail(409, '相同擷取時間已有一份內容不同的批次，請核對來源。');
     }
-    if (automatic && current) {
-      const missing = missingFromComparableSnapshot(readProperties(current), readProperties(next));
-      const refs = missing.map(({ key }) => doc.collection('availability').doc(key));
-      const previous = refs.length ? await transaction.getAll(...refs) : [];
-      missing.forEach((listing, index) => {
-        if (!currentAvailability(previous[index].data(), listing)) {
-          transaction.set(refs[index], reviewEntry(listing, 'snapshot', Date.parse(next.snapshotAt)));
-        }
-      });
+    if (current) {
+      const before = readProperties(current);
+      const after = readProperties(next);
+      const at = Date.parse(next.snapshotAt);
+      const collection = doc.collection('availability');
+      const saved = await transaction.get(collection.where('status', '==', 'review'));
+      const entries = new Map(saved.docs.map((item) => [item.id, item.data()]));
+      const missing = automatic ? missingFromComparableSnapshot(before, after)
+        .filter((listing) => !currentAvailability(entries.get(listing.key), listing)) : [];
+      for (const listing of missing) transaction.set(collection.doc(listing.key), reviewEntry(listing, 'snapshot', at));
+      writePatrolEvents(transaction, doc, diffCatalog(before, after, entries, missing, at, Date.parse(current.snapshotAt)), at);
     }
     transaction.set(doc, { ...next, importedBy, importedAt: new Date() });
     return true;
@@ -173,12 +177,15 @@ async function refreshCatalog(db, doc, meta, credentials, source, notified) {
       if (current?.snapshotAt === probed.snapshotAt) {
         const refs = probed.reviews.map(({ listing }) => doc.collection('availability').doc(listing.key));
         const previous = refs.length ? await transaction.getAll(...refs) : [];
+        const archived = [];
         probed.reviews.forEach((entry, i) => {
           const existing = previous[i].data();
           if (currentAvailability(existing, entry.listing) || (existing?.status === 'restored' &&
               existing.reviewedAt >= lastAttemptAt - 24 * 60 * 60 * 1000)) return;
           transaction.set(refs[i], entry);
+          archived.push(eventFor(entry.listing, 'pending', lastAttemptAt));
         });
+        writePatrolEvents(transaction, doc, archived, lastAttemptAt);
         result = { ...result, probeEvidence: probed.probeEvidence, probeCursor: probed.probeCursor, lastProbeAt: probed.lastProbeAt };
       }
     }
@@ -202,12 +209,37 @@ async function changeAvailability(db, doc, { availabilityAction, listingKey }) {
     const live = readProperties(current.data()).find(({ key }) => key === listingKey);
     const listing = live || entry?.listing;
     if (!listing) throw fail(404, '找不到這筆刊登。');
+    const now = Date.now();
     if (availabilityAction === 'review' && !currentAvailability(entry, live)) {
-      transaction.set(ref, reviewEntry(listing, 'manual', Date.now()));
+      transaction.set(ref, reviewEntry(listing, 'manual', now));
+      writePatrolEvents(transaction, doc, [eventFor(listing, 'pending', now)], now);
     } else if (availabilityAction === 'restore' && currentAvailability(entry, live)) {
-      transaction.set(ref, reviewEntry(listing, 'manual', Date.now(), 'restored'));
+      transaction.set(ref, reviewEntry(listing, 'manual', now, 'restored'));
+      writePatrolEvents(transaction, doc, [eventFor(listing, 'restored', now, null, listing.price)], now);
     }
   });
+}
+
+async function getPatrolRows(transaction, doc, keys) {
+  const current = (await transaction.get(doc)).data();
+  const active = new Map(readProperties(current).map((row) => [row.key, row]));
+  if (!keys) {
+    const reviews = await transaction.get(doc.collection('availability'));
+    for (const item of reviews.docs) {
+      const entry = item.data();
+      const listing = active.get(item.id);
+      if (!listing || currentAvailability(entry, listing)) {
+        active.set(item.id, { ...(listing || entry.listing), availability: currentAvailability(entry, listing) });
+      }
+    }
+    return [...active.values()];
+  }
+  const missing = keys.filter((key) => !active.has(key));
+  if (missing.length) {
+    const snapshots = await transaction.getAll(...missing.map((key) => doc.collection('availability').doc(key)));
+    for (const item of snapshots) if (item.exists) active.set(item.id, item.data().listing);
+  }
+  return keys.map((key) => active.get(key));
 }
 
 async function readCatalogAvailability(doc, listings) {
@@ -265,11 +297,29 @@ function createHandler({
       const unattended = notified || matchesCron(req, env.CRON_SECRET);
       const user = unattended ? null : await authenticate(req);
       const canImport = user?.uid === PUBLISHER_UID;
-      if (req.method === 'POST' && !canImport) throw fail(403, '僅主要負責人可以匯入。');
+      if (req.method === 'POST' && req.body?.patrolAction === undefined && !canImport) throw fail(403, '僅主要負責人可以匯入。');
       const db = getDb();
       const doc = db.collection('marketCatalogs').doc('guishan');
       if (req.method === 'GET') {
         const listingKey = req.query?.listingKey;
+        const view = req.query?.workbench;
+        if (!unattended && view !== undefined) {
+          if (view === 'timeline') return res.status(200).json({ events: await readPatrolTimeline(doc, listingKey) });
+          if (view === 'community') {
+            const { community, rooms } = req.query;
+            if (typeof community !== 'string' || !community || community.length > 200 ||
+                (rooms !== undefined && (typeof rooms !== 'string' || !/^\d{1,2}$/.test(rooms)))) {
+              throw fail(400, '社區或房數無法辨識。');
+            }
+            return res.status(200).json(await matchingEngine().communitySales(community, readRealPrice, rooms === undefined ? null : Number(rooms)));
+          }
+          if (!['dashboard', 'buyers'].includes(view)) throw fail(400, '巡查功能格式有誤。');
+          const current = (await doc.get()).data();
+          const { active, pending } = await readCatalogAvailability(doc, readProperties(current));
+          return res.status(200).json(await readPatrolWorkbench({
+            db, doc, active, pending, view, matcher: matchingEngine(), user, canManage: canImport,
+          }));
+        }
         if (!unattended && listingKey !== undefined) {
           if (!validListingKey(listingKey)) throw fail(400, '刊登編號格式有誤。');
           const current = (await doc.get()).data();
@@ -293,6 +343,13 @@ function createHandler({
           properties: active.map(describe), availabilityReview: pending.map(describe),
           autoSync: syncEnabled ? { lastSuccessAt: sync.lastSuccessAt || null, outcome: sync.outcome || null, lastProbeAt: sync.lastProbeAt || null } : null,
         });
+      }
+      if (req.body?.patrolAction !== undefined) {
+        await changePatrolWorkbench({
+          db, doc, body: req.body, user, canManage: canImport, matcher: matchingEngine(),
+          getRows: (transaction, keys) => getPatrolRows(transaction, doc, keys),
+        });
+        return res.status(200).json({ updated: true });
       }
       if (req.body?.availabilityAction !== undefined) {
         await changeAvailability(db, doc, req.body);

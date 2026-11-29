@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useSharedCollection } from "../hooks/useSharedCollection";
 import { useCollection } from "../hooks/useCollection";
 import { daysSince, formatDate, todayStr } from "../lib/dates";
@@ -9,6 +9,7 @@ import RocDateHint from "./RocDateHint";
 import ShareWithPicker from "./ShareWithPicker";
 import { useAuth } from "../AuthContext";
 import { useNeedsCollection } from "../hooks/useNeedsCollection";
+import { getGuishanBuyerMatches, useGuishanBuyerOpportunities } from "../lib/guishanBuyerOpportunities";
 import { matchPropertiesForNeed } from "../lib/needsMatch";
 import { timestampToMillis } from "../lib/propertyPresentation";
 import { uniqueChoices } from "../lib/propertyChoices";
@@ -49,6 +50,8 @@ export default function Buyers() {
   const { items, add, update, remove } = useSharedCollection("contacts", "name", user.uid);
   const { items: colleagues } = useCollection("colleagues", "name");
   const { items: needs } = useNeedsCollection(user.uid);
+  const marketOpportunities = useGuishanBuyerOpportunities(user);
+  const marketMatchesByBuyer = useMemo(() => getGuishanBuyerMatches(needs, marketOpportunities), [needs, marketOpportunities]);
   const { items: properties } = useCollection("properties", "createdAt");
   const ownerName = (uid) => {
     if (!uid) return "（尚未標記）";
@@ -288,6 +291,7 @@ export default function Buyers() {
           const source = String(item.source ?? "").trim();
           const stats = buyerStats[item.id] || { needsCount: 0, matchesCount: 0, newMatchesCount: 0, maxPercent: 0 };
           const isOpen = editingId === item.id;
+          const marketMatches = marketMatchesByBuyer.get(item.id) || [];
           return (
             <React.Fragment key={item.id}>
               <div className="list-row buyer-v2-row" onClick={() => (isOpen ? closeInline() : openEdit(item))} style={{ cursor: "pointer" }}>
@@ -304,6 +308,7 @@ export default function Buyers() {
                     </div>
                   )}
                   <div className="buyer-tags">
+                    {marketMatches.length > 0 && <span className="tag buyer">市場巡查 {marketMatches.length} 筆新配對</span>}
                     {(item.tags || []).map((t) => (
                       <React.Fragment key={t}>
                         <span className={`tag ${t === "買方" ? "buyer" : ""}`}>{t}</span>
@@ -339,6 +344,18 @@ export default function Buyers() {
                       <button className="btn ghost" type="button" onClick={closeInline}>收合</button>
                     </div>
                   </header>
+                  <details className="buyer-detail-section" open={marketMatches.length > 0}>
+                    <summary>市場巡查配對（近 7 天 · {marketMatches.length} 戶）</summary>
+                    <div className="buyer-detail-section-body">
+                      {marketMatches.length === 0 ? <p>目前沒有符合客需的近期巡查異動。</p> : <ul>
+                        {marketMatches.map((match) => <li key={match.groupId}>
+                          <Link to={"/properties/market-catalog?panel=list&listing=" + encodeURIComponent(match.key)}>{match.title}</Link>
+                          {" · "}{match.price.toLocaleString("zh-TW")} 萬 · {match.change.type === "reduced" ? "降到買方預算內" : match.change.type === "returned" ? "重新列入巡查" : "首次發現"}
+                          {match.reasons.length > 0 && " · " + match.reasons.join("、")}
+                        </li>)}
+                      </ul>}
+                    </div>
+                  </details>
                   <div className="buyer-detail-columns">
                     <section className="panel buyer-detail-activity" aria-label="記錄談話與約帶看">
                       <BuyerActivityLog key={editingId} contactId={editingId} contactName={form.name} initialType="interaction" focusRequest={activityFocus}

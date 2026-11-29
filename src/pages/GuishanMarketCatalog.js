@@ -1,6 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { NavLink } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { NavLink, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../AuthContext';
+import GuishanPatrolWorkbench, {
+  MandateBadge, MandateMatches, PatrolTimeline, WorkbenchNav, patrolPanels, patrolRequest,
+} from './GuishanPatrolWorkbench';
 import './GuishanMarketCatalog.css';
 
 const types = { rent: '屋主自租', owner: '屋主自售', agency: '仲介售屋' };
@@ -173,7 +176,7 @@ function DoorplateComparison({ user, item, snapshotAt }) {
   </section>;
 }
 
-function ListingDetail({ item, user, snapshotAt, onChangeAvailability, availabilityBusy }) {
+function ListingDetail({ item, user, snapshotAt, onChangeAvailability, availabilityBusy, matches, track, choose, selected }) {
   const community = communityOf(item);
   const lines = [
     ['刊登編號', item.id], ['刊登地址', item.address],
@@ -186,14 +189,20 @@ function ListingDetail({ item, user, snapshotAt, onChangeAvailability, availabil
   ];
   return <div className="guishan-listing-detail">
     {item.availability && <p>下架待確認 · {availabilityReasons[item.availability.reason]} · {taipeiTime.format(new Date(item.availability.reviewedAt))}</p>}
+    <MandateMatches matches={matches} />
     <dl>{lines.filter(([, value]) => value).map(([label, value]) => <div key={label}>
       <dt>{label}</dt><dd>{value}</dd>
     </div>)}</dl>
     {item.priceReview && <p>刊登價格待核對。</p>}
+    <PatrolTimeline key={item.key} user={user} listingKey={item.key} revision={snapshotAt} />
     <DoorplateComparison user={user} item={item} snapshotAt={snapshotAt} />
     {item.summary && <p className="guishan-listing-summary">{item.summary}</p>}
     <div className="guishan-detail-actions">
       <a className="btn ghost" href={item.url} target="_blank" rel="noreferrer">開啟原始刊登</a>
+      <button type="button" className="btn ghost" onClick={() => track(item.key)}>追蹤</button>
+      {!item.availability && <button type="button" className="btn ghost" onClick={() => choose(item.key)} aria-pressed={selected}>
+        {selected ? '取消比較' : '加入比較'}
+      </button>}
       {onChangeAvailability && <button type="button" className="btn ghost" disabled={availabilityBusy}
         onClick={() => onChangeAvailability(item)}>{item.availability ? '移回巡查清單' : '移至下架待確認'}</button>}
     </div>
@@ -202,6 +211,10 @@ function ListingDetail({ item, user, snapshotAt, onChangeAvailability, availabil
 
 export default function GuishanMarketCatalog({ importEnabled = false }) {
   const { user } = useAuth();
+  const [params, setParams] = useSearchParams();
+  const deepKey = params.get('listing') || '';
+  const requestedPanel = params.get('panel') || 'changes';
+  const panel = Object.hasOwn(patrolPanels, requestedPanel) ? requestedPanel : 'changes';
   const [catalog, setCatalog] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -217,13 +230,25 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
   const [importError, setImportError] = useState('');
   const [importMessage, setImportMessage] = useState('');
   const [availabilityBusy, setAvailabilityBusy] = useState(false);
+  const [workbench, setWorkbench] = useState(null);
+  const [workbenchError, setWorkbenchError] = useState('');
+  const [workbenchVersion, setWorkbenchVersion] = useState(0);
+  const [workbenchArea, setWorkbenchArea] = useState('a7');
+  const [selected, setSelected] = useState([]);
+  const [trackKey, setTrackKey] = useState('');
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionMessage, setActionMessage] = useState('');
+  const [actionError, setActionError] = useState('');
 
   const load = useCallback(async (signal) => {
     setLoading(true);
     setLoadError('');
     try {
       const result = await catalogRequest(user, null, signal);
-      if (!signal?.aborted) setCatalog(result);
+      if (!signal?.aborted) {
+        setCatalog(result);
+        setWorkbenchVersion((version) => version + 1);
+      }
     } catch (error) {
       if (!signal?.aborted) setLoadError(error.message);
     } finally {
@@ -248,6 +273,76 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
       document.removeEventListener('visibilitychange', refreshIfVisible);
     };
   }, [load]);
+
+  useEffect(() => {
+    if (!workbenchVersion) return undefined;
+    const controller = new AbortController();
+    setWorkbenchError('');
+    patrolRequest(user, 'dashboard', {}, controller.signal).then((result) => {
+      if (!controller.signal.aborted) setWorkbench(result);
+    }).catch((error) => {
+      if (!controller.signal.aborted) setWorkbenchError(error.message);
+    });
+    return () => controller.abort();
+  }, [user, workbenchVersion]);
+
+  const rows = useMemo(() => new Map([...(catalog?.properties || []), ...(catalog?.availabilityReview || [])]
+    .map((item) => [item.key, item])), [catalog]);
+  const deepRow = rows.get(deepKey);
+  const deepId = deepRow?.id;
+  const deepArea = deepRow?.availability ? 'availability' : 'all';
+
+  useEffect(() => {
+    if (!deepKey || !deepId) return;
+    setAreaView(deepArea);
+    setKind('');
+    setSource('');
+    setCommunityKey('');
+    setQuery(deepId);
+    setOpenKey(deepKey);
+    setPage(1);
+  }, [deepKey, deepId, deepArea]);
+
+  function setPanel(next) {
+    setParams({ panel: next }, { replace: true });
+    setActionError('');
+    setActionMessage('');
+  }
+
+  function track(key) {
+    setTrackKey(key);
+    setPanel('followups');
+  }
+
+  function choose(key) {
+    setActionError('');
+    if (selected.includes(key)) {
+      setSelected((value) => value.filter((item) => item !== key));
+      setActionMessage('已取消比較。');
+    } else if (selected.length < 3) {
+      setSelected((value) => [...value, key]);
+      setActionMessage('已加入帶看比較。');
+    } else {
+      setActionMessage('最多同時比較 3 筆，可在「帶看比較」先移除一筆。');
+    }
+  }
+
+  async function runPatrolAction(body) {
+    setActionBusy(true);
+    setActionError('');
+    setActionMessage('');
+    try {
+      await patrolRequest(user, '', {}, undefined, body);
+      setWorkbenchVersion((version) => version + 1);
+      setActionMessage({ merge: '已合併刊登。', split: '已拆回單筆。', 'close-follow': '已完成追蹤。', 'read-follow': '已標為已讀。' }[body.patrolAction] || '');
+      return true;
+    } catch (error) {
+      setActionError(error.message);
+      return false;
+    } finally {
+      setActionBusy(false);
+    }
+  }
 
   const listings = catalog?.properties || [];
   const availabilityReview = catalog?.availabilityReview || [];
@@ -360,7 +455,16 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
       <button type="button" className="btn ghost" disabled={loading || saving} onClick={() => load()}>重新整理</button>
     </header>
 
-    {importEnabled && catalog?.canImport && <details className="guishan-import">
+    <WorkbenchNav active={panel} setPanel={setPanel} data={workbench} compareCount={selected.length} />
+    {workbenchError && <p role="alert">{workbenchError} <button type="button" className="btn ghost" onClick={() => setWorkbenchVersion((version) => version + 1)}>重試工作台</button></p>}
+    {actionError && <p role="alert">{actionError}</p>}
+    {actionMessage && <p className="patrol-notice" role="status">{actionMessage}</p>}
+    {panel !== 'list' && workbench && <GuishanPatrolWorkbench user={user} data={workbench} rows={rows} panel={panel}
+      area={workbenchArea} setArea={setWorkbenchArea} selected={selected} choose={choose} track={track}
+      selectedKey={trackKey} setSelectedKey={setTrackKey} act={runPatrolAction} busy={actionBusy} />}
+    {panel !== 'list' && catalog && !workbench && !workbenchError && <p role="status">載入巡查工作台…</p>}
+
+    {panel === 'list' && importEnabled && catalog?.canImport && <details className="guishan-import">
       <summary>匯入巡查快照</summary>
       <label>選擇總表 JSON <input aria-label="選擇總表 JSON" type="file" accept=".json,application/json" disabled={saving} onChange={chooseImport} /></label>
       {importFile && <div className="guishan-import-preview">
@@ -373,7 +477,7 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
 
     {loadError && <p role="alert">{loadError}</p>}
     {loading && !catalog && <p role="status">載入巡查資料中…</p>}
-    {catalog && <>
+    {catalog && panel === 'list' && <>
       <div className="guishan-filters">
         <label>搜尋 <input type="search" value={query} placeholder="案名、社區、路段、格局或編號" onChange={(event) => changeFilter(setQuery, event.target.value)} /></label>
         <label>範圍 <select value={currentArea} onChange={(event) => changeArea(event.target.value)}>
@@ -405,17 +509,19 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
         {pageListings.map((item) => {
           const open = openKey === item.key;
           const community = communityOf(item);
+          const matches = workbench?.internalByKey[item.key];
           return <li key={item.key}>
             <button type="button" className="guishan-listing-toggle" aria-expanded={open} onClick={() => setOpenKey(open ? '' : item.key)}>
               <span className="guishan-listing-name"><strong>{item.title}</strong><small>
                 <span className="guishan-community-name">{community.name || (community.status === 'conflict' ? '社區待核對' : '社區待辨識')}</span>
                 {item.address && ` · ${item.address}`}
-              </small></span>
+              </small><MandateBadge matches={matches} /></span>
               <span><strong>{formatPrice(item)}</strong><small>{formatArea(item)}</small></span>
               <span className="guishan-listing-source"><strong>{item.source} · {types[item.kind]}</strong><small>{item.date}</small></span>
               <span className="guishan-listing-indicator" aria-hidden="true">{open ? '−' : '+'}</span>
             </button>
             {open && <ListingDetail item={item} user={user} snapshotAt={catalog.snapshotAt}
+              matches={matches} track={track} choose={choose} selected={selected.includes(item.key)}
               onChangeAvailability={catalog.canImport ? moveListing : undefined} availabilityBusy={availabilityBusy} />}
           </li>;
         })}
