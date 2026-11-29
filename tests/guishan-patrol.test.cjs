@@ -3,7 +3,7 @@ const test = require('node:test');
 const { createGuishanMatcher } = require('../api/_lib/guishan-doorplates');
 const { reviewEntry } = require('../api/_lib/guishan-availability');
 const { buildGroups, communityInventory, diffCatalog, internalMatches, mergeMembership,
-  parkingType, splitMembership, withRecentDiscoveries } = require('../api/_lib/guishan-patrol-model');
+  parkingType, reconcilePartial, splitMembership, withRecentDiscoveries } = require('../api/_lib/guishan-patrol-model');
 
 const matcher = createGuishanMatcher({
   communities: { sample: { community: { name: '甲乙花園', zone: 'A7' }, district: '龜山區' } },
@@ -112,4 +112,17 @@ test('community sales read only comparable same-community purchases and respect 
   assert.equal(response.count, 1);
   assert.equal(response.sales[0].price, 12450000);
   assert.equal(response.sales[0].rooms, 2);
+});
+
+test('a partial scan keeps unseen verified listings and only restores a missing listing with a fresh sighting', () => {
+  const recent = row('1', { lastSeen: '2026-11-29 10:15' });
+  const missing = row('2');
+  const archived = row('3');
+  const fresh = row('4', { date: '2026-11-29 12:50', lastSeen: '2026-11-29 12:50' });
+  const entries = new Map([[archived.key, reviewEntry(archived, 'snapshot', now - 3600000)]]);
+  const earlierPrice = { ...recent, price: 1300, lastSeen: '2026-11-29 09:15' };
+  const partial = reconcilePartial([recent, missing], [earlierPrice, archived, fresh], entries);
+  assert.deepEqual(partial, [recent, missing, fresh]);
+  const reappeared = { ...archived, lastSeen: '2026-11-29 12:45' };
+  assert.deepEqual(reconcilePartial(partial, [reappeared], entries), [recent, missing, reappeared, fresh]);
 });

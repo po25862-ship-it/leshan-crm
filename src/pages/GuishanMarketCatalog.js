@@ -450,6 +450,7 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
         <p>{catalog?.snapshotAt ? `巡查快照 ${taipeiTime.format(new Date(catalog.snapshotAt))}` : '591 屋主租售與四家仲介售屋巡查'}</p>
         {catalog?.autoSync?.lastSuccessAt && <p>最近自動查核 {taipeiTime.format(new Date(catalog.autoSync.lastSuccessAt))}</p>}
         {catalog?.autoSync?.lastProbeAt && <p>最近一批原始刊登頁查核 {taipeiTime.format(new Date(catalog.autoSync.lastProbeAt))}</p>}
+        {catalog?.autoSync?.outcome === 'partial' && <p role="status">已同步本批可用刊登，暫未掃到的刊登先保留。</p>}
         {catalog?.autoSync?.outcome === 'error' && <p role="status">來源暫時無法同步，保留上次成功取得的快照。</p>}
       </div>
       <button type="button" className="btn ghost" disabled={loading || saving} onClick={() => load()}>重新整理</button>

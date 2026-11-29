@@ -7,7 +7,7 @@ const { getMarketReferenceSnapshot } = require('./_lib/market-reference');
 const { createGuishanMatcher } = require('./_lib/guishan-doorplates');
 const { loadGuishanRealPrice } = require('./_lib/guishan-real-price');
 const { currentAvailability, missingFromComparableSnapshot, probeListings, reviewEntry } = require('./_lib/guishan-availability');
-const { diffCatalog, eventFor } = require('./_lib/guishan-patrol-model');
+const { diffCatalog, eventFor, reconcilePartial } = require('./_lib/guishan-patrol-model');
 const { changePatrolWorkbench, readPatrolTimeline, readPatrolWorkbench, writePatrolEvents } = require('./_lib/guishan-patrol-workbench');
 
 const autoCheckInterval = 5 * 60 * 1000;
@@ -29,14 +29,14 @@ const textFields = {
   publication: 300, summary: 6000, contact: 300,
 };
 
-function fail(statusCode, message) {
-  return Object.assign(new Error(message), { statusCode });
+function fail(statusCode, message, syncIssue) {
+  return Object.assign(new Error(message), { statusCode, syncIssue });
 }
 
 function readText(record, field, max) {
   const value = record[field];
   if (typeof value !== 'string' || value.length > max) {
-    throw fail(400, `匯入欄位有誤（${field}）。`);
+    throw fail(400, `匯入欄位有誤（${field}）。`, 'catalog_field_' + field);
   }
   return value.trim();
 }
@@ -44,7 +44,7 @@ function readText(record, field, max) {
 function readNumber(record, field) {
   const value = record[field];
   if (value !== null && (!Number.isFinite(value) || value < 0)) {
-    throw fail(400, `匯入數值有誤（${field}）。`);
+    throw fail(400, `匯入數值有誤（${field}）。`, 'catalog_number_' + field);
   }
   return value;
 }
@@ -55,21 +55,21 @@ function readListing(record) {
   if (typeof kind !== 'string' || typeof source !== 'string'
     || !Object.hasOwn(sourceHosts, kind) || !Object.hasOwn(sourceHosts[kind], source)
     || typeof id !== 'string' || !/^[a-z\d_-]{1,40}$/i.test(id)) {
-    throw fail(400, '刊登類型、來源或編號有誤。');
+    throw fail(400, '刊登類型、來源或編號有誤。', 'catalog_listing_identity');
   }
   const url = readText(record, 'url', 1000);
   let parsed;
-  try { parsed = new URL(url); } catch { throw fail(400, '原始刊登網址有誤。'); }
+  try { parsed = new URL(url); } catch { throw fail(400, '原始刊登網址有誤。', 'catalog_listing_url'); }
   if (parsed.protocol !== 'https:' || parsed.host !== sourceHosts[kind][source]
     || parsed.username || parsed.password) {
-    throw fail(400, '原始刊登網址與資料來源不符。');
+    throw fail(400, '原始刊登網址與資料來源不符。', 'catalog_listing_origin');
   }
   const text = Object.fromEntries(Object.entries(textFields)
     .map(([field, max]) => [field, readText(record, field, max)]));
   if (!text.title || !/^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(text.date)) {
-    throw fail(400, '有刊登缺少案名或首次發現時間。');
+    throw fail(400, '有刊登缺少案名或首次發現時間。', 'catalog_listing_date');
   }
-  if (typeof record.priceReview !== 'boolean') throw fail(400, '價格待確認欄位格式有誤。');
+  if (typeof record.priceReview !== 'boolean') throw fail(400, '價格待確認欄位格式有誤。', 'catalog_price_review');
   return {
     key: [source, kind, id].join(':'), id, kind, source, url, ...text,
     price: readNumber(record, 'price'), area: readNumber(record, 'area'),
@@ -77,16 +77,21 @@ function readListing(record) {
   };
 }
 
-function prepareCatalog(body) {
+function prepareCatalog(body, acceptPartial = false) {
   const snapshotTime = typeof body?.snapshotAt === 'string' ? Date.parse(body.snapshotAt) : NaN;
-  if (body?.scanStatus !== 'complete' || !Number.isFinite(snapshotTime)
+  const partial = acceptPartial && body?.scanStatus === 'needs_attention';
+  if ((!partial && body?.scanStatus !== 'complete') || !Number.isFinite(snapshotTime)
     || !Array.isArray(body.properties) || !body.properties.length || body.properties.length > 3000) {
-    throw fail(400, '請選擇已完成的龜山物件總表 JSON。');
+    throw fail(400, '請選擇已完成的龜山物件總表 JSON。', 'catalog_snapshot_status_or_shape');
   }
   const snapshotAt = new Date(snapshotTime).toISOString();
   const listings = body.properties.map(readListing).sort((a, b) => a.key.localeCompare(b.key, 'en'));
   const keys = new Set(listings.map(({ key }) => key));
-  if (keys.size !== listings.length) throw fail(400, '檔案有重複刊登編號，請核對後重新匯入。');
+  if (keys.size !== listings.length) throw fail(400, '檔案有重複刊登編號，請核對後重新匯入。', 'catalog_duplicate_keys');
+  return { snapshotAt, partial, ...compressListings(listings) };
+}
+
+function compressListings(listings) {
   const recordsJson = JSON.stringify(listings);
   if (Buffer.byteLength(recordsJson, 'utf8') > maxUncompressedBytes) {
     throw fail(413, '這批資料超過匯入上限。');
@@ -96,7 +101,7 @@ function prepareCatalog(body) {
     throw fail(413, '這批資料超過匯入上限。');
   }
   return {
-    snapshotAt, recordsGzip, count: listings.length,
+    recordsGzip, count: listings.length,
     checksum: createHash('sha256').update(recordsJson).digest('hex'),
   };
 }
@@ -109,22 +114,25 @@ async function saveSnapshot(db, doc, next, importedBy, automatic = false) {
       throw fail(409, '系統已有更新的批次。');
     }
     if (current?.snapshotAt === next.snapshotAt) {
-      if (current.checksum === next.checksum) return false;
+      if ((current.sourceChecksum || current.checksum) === next.checksum) return false;
       throw fail(409, '相同擷取時間已有一份內容不同的批次，請核對來源。');
     }
+    let persisted = next;
     if (current) {
       const before = readProperties(current);
-      const after = readProperties(next);
+      const received = readProperties(next);
       const at = Date.parse(next.snapshotAt);
       const collection = doc.collection('availability');
       const saved = await transaction.get(collection.where('status', '==', 'review'));
       const entries = new Map(saved.docs.map((item) => [item.id, item.data()]));
-      const missing = automatic ? missingFromComparableSnapshot(before, after)
+      const after = next.partial ? reconcilePartial(before, received, entries) : received;
+      if (next.partial) persisted = { ...next, ...compressListings(after), sourceChecksum: next.checksum };
+      const missing = automatic && !next.partial ? missingFromComparableSnapshot(before, after)
         .filter((listing) => !currentAvailability(entries.get(listing.key), listing)) : [];
       for (const listing of missing) transaction.set(collection.doc(listing.key), reviewEntry(listing, 'snapshot', at));
       writePatrolEvents(transaction, doc, diffCatalog(before, after, entries, missing, at, Date.parse(current.snapshotAt)), at);
     }
-    transaction.set(doc, { ...next, importedBy, importedAt: new Date() });
+    transaction.set(doc, { ...persisted, importedBy, importedAt: new Date() });
     return true;
   });
 }
@@ -153,10 +161,10 @@ async function refreshCatalog(db, doc, meta, credentials, source, notified) {
   let result;
   let probed;
   try {
-    const next = prepareCatalog(await source(credentials));
+    const next = prepareCatalog(await source(credentials), true);
     const imported = await saveSnapshot(db, doc, next, 'scheduled-guishan-source', true);
-    result = { lastAttemptAt, lastSuccessAt: Date.now(), outcome: 'ok', imported };
-    console.info('guishan_catalog_sync', { imported, count: next.count, snapshotAt: next.snapshotAt });
+    result = { lastAttemptAt, lastSuccessAt: Date.now(), outcome: next.partial ? 'partial' : 'ok', imported };
+    console.info('guishan_catalog_sync', { imported, count: next.count, snapshotAt: next.snapshotAt, partial: next.partial });
     if (lastAttemptAt - (checked.lastProbeAt || 0) >= autoCheckInterval) {
       try {
         const current = (await doc.get()).data();
@@ -167,7 +175,8 @@ async function refreshCatalog(db, doc, meta, credentials, source, notified) {
     }
   } catch (error) {
     result = { lastAttemptAt, outcome: 'error', imported: false };
-    console.warn('guishan_catalog_sync_failed', { status: error.statusCode, reason: error.name === 'Error' && /^catalog_[a-z\d_]+$/.test(error.message) ? error.message : error.name });
+    const reason = error.syncIssue || (error.name === 'Error' && /^catalog_[a-z\d_]+$/.test(error.message) ? error.message : error.name);
+    console.warn('guishan_catalog_sync_failed', { status: error.statusCode, reason });
   }
   return db.runTransaction(async (transaction) => {
     const latest = (await transaction.get(meta)).data() || {};

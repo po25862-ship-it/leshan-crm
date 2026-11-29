@@ -236,6 +236,19 @@ function eventFor(row, type, at, before = null, after = null) {
   };
 }
 
+function reconcilePartial(before, received, entries) {
+  const retained = new Map(before.map((listing) => [listing.key, listing]));
+  for (const listing of received) {
+    const reviewed = entries.get(listing.key);
+    const lastSeen = seenAt(listing.lastSeen || listing.date);
+    if (reviewed?.reason === 'snapshot' && !(lastSeen > reviewed.reviewedAt)) continue;
+    const previous = retained.get(listing.key);
+    if (previous && seenAt(previous.lastSeen) > lastSeen) continue;
+    retained.set(listing.key, listing);
+  }
+  return [...retained.values()].sort((a, b) => a.key.localeCompare(b.key, 'en'));
+}
+
 function diffCatalog(before, after, entries, missing, at, previousAt) {
   const old = new Map(before.map((row) => [row.key, row]));
   const events = [];
@@ -310,5 +323,5 @@ function disclosedAmenities(row) {
 
 module.exports = {
   activePrice, buildGroups, communityInventory, day, dayInTaipei, diffCatalog, disclosedAmenities, disclosedMainArea,
-  eventFor, internalMatches, listingProfile, mergeMembership, parkingType, seenAt, splitMembership, withRecentDiscoveries,
+  eventFor, internalMatches, listingProfile, mergeMembership, parkingType, reconcilePartial, seenAt, splitMembership, withRecentDiscoveries,
 };
