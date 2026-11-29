@@ -27,6 +27,8 @@ const money = (price, kind) => price > 0 ? numbers.format(price) + (kind === 're
 const size = (area) => area > 0 ? numbers.format(area) + ' 坪' : '未載明';
 const original = 'https://lvr.land.moi.gov.tw/jsp/index.jsp';
 const emptyDraft = { listingKey: '', assignee: '', lastContactDate: '', nextFollowUpDate: '', note: '' };
+const emptyAreaFields = { min: '', max: '' };
+const noAreaLimits = { minArea: null, maxArea: null };
 
 export async function patrolRequest(user, view, query = {}, signal, body) {
   const headers = { Authorization: 'Bearer ' + await user.getIdToken() };
@@ -243,26 +245,36 @@ function Members({ keys, rows, split, busy }) {
   })}</ul>;
 }
 
-function useCommunitySales(user, community, rooms) {
-  const key = community + '|' + rooms;
+function useCommunitySales(user, community, rooms, minArea, maxArea) {
+  const key = JSON.stringify([community, rooms, minArea, maxArea]);
   const [result, setResult] = useState(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!community) return undefined;
     const controller = new AbortController();
-    const query = rooms ? { community, rooms } : { community };
+    const query = { community };
+    if (rooms !== '') query.rooms = rooms;
+    if (minArea !== null) query.minArea = minArea;
+    if (maxArea !== null) query.maxArea = maxArea;
     patrolRequest(user, 'community', query, controller.signal).then((data) => {
       if (!controller.signal.aborted) setResult({ key, data });
     }).catch((error) => {
       if (!controller.signal.aborted) setResult({ key, error: error.message });
     });
     return () => controller.abort();
-  }, [user, community, rooms, key, attempt]);
+  }, [user, community, rooms, minArea, maxArea, key, attempt]);
   return { ...(result?.key === key ? result : {}), retry: () => setAttempt(attempt + 1) };
 }
 
-function SaleRows({ user, community, rooms = '', compact = false }) {
-  const { data, error, retry } = useCommunitySales(user, community, rooms);
+function roomLayout({ rooms, halls, baths }) {
+  return [[rooms, '房'], [halls, '廳'], [baths, '衛']]
+    .filter(([count]) => Number.isInteger(count))
+    .map(([count, unit]) => count + unit)
+    .join('') || '格局未載明';
+}
+
+function SaleRows({ user, community, rooms = '', minArea = null, maxArea = null, compact = false }) {
+  const { data, error, retry } = useCommunitySales(user, community, rooms, minArea, maxArea);
   if (!community) return <p>需核對社區後才能查找同社區成交。</p>;
   if (error) return <p role="alert">{error} <button type="button" onClick={retry} className="btn ghost">重試查詢</button></p>;
   if (!data) return <p role="status">載入同社區成交…</p>;
@@ -270,9 +282,9 @@ function SaleRows({ user, community, rooms = '', compact = false }) {
   return <div className="patrol-sales">
     <p>近一年{rooms ? ' ' + rooms + ' 房' : ''}成交 {data.count || 0} 筆
       {data.source.publishedDate && ' · 資料發布 ' + data.source.publishedDate}{data.source.stale && ' · 沿用上次資料'}</p>
-    {!!data.sales?.length && <ul>{data.sales.slice(0, compact ? 3 : 8).map((sale) => <li key={sale.key}>
-      <time dateTime={sale.date}>{sale.date}</time> · {sale.floor || '樓層未載明'} · {sale.rooms == null ? '房數未載明' : sale.rooms + ' 房'} · {size(sale.area)} · <strong>{money(sale.price / 10000)}</strong>
-    </li>)}</ul>}
+    {data.sales?.length ? <ul>{data.sales.slice(0, compact ? 3 : 8).map((sale) => <li key={sale.key}>
+      <time dateTime={sale.date}>{sale.date}</time> · {sale.floor || '樓層未載明'} · {roomLayout(sale)} · 登錄總坪 {size(sale.area)} · <strong>{money(sale.price / 10000)}</strong>
+    </li>)}</ul> : <p>沒有符合條件的成交紀錄。</p>}
     <a href={original} target="_blank" rel="noreferrer">內政部實價登錄</a>
   </div>;
 }
@@ -280,17 +292,56 @@ function SaleRows({ user, community, rooms = '', compact = false }) {
 function Communities({ user, data, rows, area, setArea }) {
   const [selected, setSelected] = useState('');
   const [rooms, setRooms] = useState('');
+  const [areaFields, setAreaFields] = useState(emptyAreaFields);
+  const [areaLimits, setAreaLimits] = useState(noAreaLimits);
+  const [areaError, setAreaError] = useState('');
+  const { minArea, maxArea } = areaLimits;
+  const hasAreaFilter = minArea !== null || maxArea !== null;
   const entries = data.inventory.filter((item) => areaFilter(item.areaStatus, area));
   const active = entries.find((item) => item.key === selected) || entries[0];
-  const inventory = data.groups.filter((group) => group.communityKey === active?.key && group.activeCount > 0 && group.kind === 'sale' &&
-    (!rooms || group.keys.some((key) => data.comparison[key]?.rooms === Number(rooms))));
-  const low = inventory.map((group) => group.minPrice).filter((price) => price !== null);
-  const high = inventory.map((group) => group.maxPrice).filter((price) => price !== null);
-  const min = low.length ? Math.min(...low) : null;
-  const max = high.length ? Math.max(...high) : null;
+  const inventory = data.groups.filter((group) => group.communityKey === active?.key && group.activeCount > 0 && group.kind === 'sale')
+    .flatMap((group) => {
+      const matches = group.keys.map((key) => rows.get(key)).filter((row) => {
+        if (!row || row.availability) return false;
+        const details = data.comparison[row.key];
+        if (rooms && details?.rooms !== Number(rooms)) return false;
+        const total = details?.totalArea;
+        return !hasAreaFilter || (total > 0 && (minArea === null || total >= minArea) && (maxArea === null || total <= maxArea));
+      });
+      if (!matches.length) return [];
+      const prices = matches.filter((row) => !row.priceReview && row.price > 0).map((row) => row.price);
+      return [{ id: group.id, row: matches[0], count: matches.length, prices }];
+    });
+  const prices = inventory.flatMap((group) => group.prices);
+  const min = prices.length ? Math.min(...prices) : null;
+  const max = prices.length ? Math.max(...prices) : null;
   const reductions = new Set(data.events.filter((event) => event.type === 'reduced').map((event) => event.groupId));
+
+  function applyArea(event) {
+    event.preventDefault();
+    const lower = areaFields.min === '' ? null : Number(areaFields.min);
+    const upper = areaFields.max === '' ? null : Number(areaFields.max);
+    if (lower !== null && upper !== null && lower > upper) {
+      setAreaError('總坪數下限須小於或等於上限。');
+      return;
+    }
+    setAreaError('');
+    setAreaLimits({ minArea: lower, maxArea: upper });
+  }
+
+  function editArea(field, value) {
+    setAreaFields({ ...areaFields, [field]: value });
+    setAreaError('');
+  }
+
+  function clearArea() {
+    setAreaFields(emptyAreaFields);
+    setAreaLimits(noAreaLimits);
+    setAreaError('');
+  }
+
   return <>
-    <div className="patrol-filters">
+    <form className="patrol-filters" onSubmit={applyArea}>
       <AreaSelect value={area} onChange={setArea} />
       <label>社區<select value={active?.key || ''} onChange={(event) => setSelected(event.target.value)}>
         {!entries.length && <option value="">沒有在售資料</option>}
@@ -299,21 +350,40 @@ function Communities({ user, data, rows, area, setArea }) {
       <label>房數<select value={rooms} onChange={(event) => setRooms(event.target.value)}>
         <option value="">全部房數</option>{[1, 2, 3, 4, 5, 6].map((num) => <option key={num} value={num}>{num} 房</option>)}
       </select></label>
-    </div>
+      <label>總坪數下限 <input type="number" min="0" step="0.01" inputMode="decimal" placeholder="不限" className="patrol-area-input"
+        value={areaFields.min} onChange={(event) => editArea('min', event.target.value)} /></label>
+      <label>總坪數上限 <input type="number" min="0" step="0.01" inputMode="decimal" placeholder="不限" className="patrol-area-input"
+        value={areaFields.max} onChange={(event) => editArea('max', event.target.value)} /></label>
+      <button type="submit" className="btn ghost">套用坪數</button>
+      {(hasAreaFilter || areaFields.min || areaFields.max) &&
+        <button type="button" className="btn ghost" onClick={clearArea}>清除坪數</button>}
+    </form>
+    {areaError && <p role="alert">{areaError}</p>}
+    {hasAreaFilter && <p className="patrol-applied-area" role="status">
+      總坪數 {minArea === null ? numbers.format(maxArea) + ' 坪以下' :
+        maxArea === null ? numbers.format(minArea) + ' 坪以上' : numbers.format(minArea) + '–' + numbers.format(maxArea) + ' 坪'}
+    </p>}
     {active && <div className="patrol-community-grid">
       <section className="patrol-card">
         <h2>{active.name} · 市場在售</h2>
-        <p><strong>{inventory.length} 戶</strong> · {inventory.reduce((count, group) => count + group.activeCount, 0)} 筆刊登
+        <p><strong>{inventory.length} 戶</strong> · {inventory.reduce((count, group) => count + group.count, 0)} 筆刊登
           {' · '}近 30 天有 {inventory.filter((group) => reductions.has(group.id)).length} 戶刊登降價</p>
-        <p>開價 {money(min)}{max !== min && '～' + money(max)}</p>
-        <ul className="patrol-members">{inventory.map((group) => {
-          const row = rows.get(group.primaryKey);
-          return <li key={group.id}><RowLink listingKey={group.primaryKey}>{row?.title || active.name}</RowLink>
-            <span>{money(group.minPrice)} · {group.activeCount} 筆</span></li>;
+        {inventory.length ? <p>開價 {money(min)}{max !== min && '～' + money(max)}</p> : <p>沒有符合條件的在售刊登。</p>}
+        <ul className="patrol-members">{inventory.map(({ id, row, count, prices: offers }) => {
+          const details = data.comparison[row.key];
+          const layout = row.layout?.trim().replace(/房[（(]室[）)]/g, '房') || roomLayout(details || {});
+          const areaText = details?.totalArea > 0 ? '刊登總坪 ' + size(details.totalArea) : row.areaText || '總坪未載明';
+          return <li key={id}>
+            <div>
+              <RowLink listingKey={row.key}>{row.title}</RowLink>
+              <p className="patrol-community-facts">{[layout, areaText, row.floor].filter(Boolean).join(' · ')}</p>
+            </div>
+            <span><strong>{money(offers.length ? Math.min(...offers) : null)}</strong> · {count} 筆</span>
+          </li>;
         })}</ul>
       </section>
       <section className="patrol-card"><h2>{active.name} · 實價成交</h2>
-        <SaleRows user={user} community={active.key} rooms={rooms} />
+        <SaleRows user={user} community={active.key} rooms={rooms} minArea={minArea} maxArea={maxArea} />
       </section>
     </div>}
   </>;

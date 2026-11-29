@@ -279,6 +279,14 @@ function matchesCron(request, secret) {
   return provided.length === expected.length && timingSafeEqual(provided, expected);
 }
 
+function readAreaLimit(value) {
+  if (value === undefined || value === '') return null;
+  if (typeof value !== 'string' || !/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(value) || !Number.isFinite(Number(value))) {
+    throw fail(400, '請輸入有效的總坪數。');
+  }
+  return Number(value);
+}
+
 function createHandler({
   authenticate = requireFirebaseUser, getDb = () => ensureFirebaseAdmin().firestore,
   source = fetchSnapshot, config = () => process.env,
@@ -323,7 +331,13 @@ function createHandler({
                 (rooms !== undefined && (typeof rooms !== 'string' || !/^\d{1,2}$/.test(rooms)))) {
               throw fail(400, '社區或房數無法辨識。');
             }
-            return res.status(200).json(await matchingEngine().communitySales(community, readRealPrice, rooms === undefined ? null : Number(rooms)));
+            const minArea = readAreaLimit(req.query.minArea);
+            const maxArea = readAreaLimit(req.query.maxArea);
+            if (minArea !== null && maxArea !== null && minArea > maxArea) {
+              throw fail(400, '總坪數下限須小於或等於上限。');
+            }
+            const roomCount = rooms === undefined ? null : Number(rooms);
+            return res.status(200).json(await matchingEngine().communitySales(community, readRealPrice, roomCount, { minArea, maxArea }));
           }
           if (!['dashboard', 'buyers'].includes(view)) throw fail(400, '巡查功能格式有誤。');
           const current = (await doc.get()).data();

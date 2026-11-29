@@ -139,6 +139,29 @@ test('community sales read only comparable same-community purchases and respect 
   assert.equal(response.count, 1);
   assert.equal(response.sales[0].price, 12450000);
   assert.equal(response.sales[0].rooms, 2);
+  assert.equal(response.sales[0].halls, 2);
+  assert.equal(response.sales[0].baths, 1);
+});
+
+test('community area limits apply before the eight-row display cap and keep inclusive endpoints', async () => {
+  const date = (days) => new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+  const base = { address: row('1').address, floor: '八層', rooms: 2, halls: 2, baths: 1, special: false };
+  const newerOutside = Array.from({ length: 10 }, (_, index) => ({
+    ...base, date: date(index + 1), price: 15000000 + index, area: 39,
+  }));
+  const lower = { ...base, date: date(18), price: 12500000, area: 30.48 };
+  const upper = { ...base, date: date(20), price: 13500000, area: 34.27 };
+  const unknownArea = { ...base, date: date(21), price: 13000000, area: null };
+  const otherLayout = { ...base, date: date(17), price: 13000000, area: 33, rooms: 3 };
+  const read = async () => ({ rows: [...newerOutside, lower, upper, unknownArea, otherLayout], years: [2026], publishedDate: date(0) });
+  const compared = await matcher.communitySales('sample', read, 2, { minArea: 30.48, maxArea: 34.27 });
+  assert.equal(compared.count, 2);
+  assert.deepEqual(compared.sales.map(({ area, rooms, halls, baths }) => [area, rooms, halls, baths]), [
+    [30.48, 2, 2, 1], [34.27, 2, 2, 1],
+  ]);
+  const unlimited = await matcher.communitySales('sample', read);
+  assert.equal(unlimited.count, 14);
+  assert.equal(unlimited.sales.length, 8);
 });
 
 test('a partial scan keeps unseen verified listings and only restores a missing listing with a fresh sighting', () => {

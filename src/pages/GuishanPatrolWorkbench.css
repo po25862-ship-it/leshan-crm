@@ -117,6 +117,9 @@
 .patrol-members > li { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .85rem; border-top: 1px solid #e4ebe7; padding: .5rem 0; }
 .patrol-members > li > div, .patrol-members > li > a:first-child { flex: 1 1 13rem; }
 .patrol-community-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: .8rem; }
+.patrol-area-input { width: 8rem; max-width: 100%; }
+.patrol-community-facts, .patrol-applied-area { color: #40594d; }
+.patrol-applied-area { margin: 0 0 .8rem; }
 .patrol-follow-form { display: grid; gap: .65rem; max-width: 54rem; margin-bottom: .8rem; }
 .patrol-follow-form .patrol-filters { margin: 0; }
 .patrol-picker { margin: .6rem 0; }

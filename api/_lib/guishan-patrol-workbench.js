@@ -132,10 +132,14 @@ async function readPatrolWorkbench({ db, doc, active, pending, matcher, user, ca
     groups: model.groups, suggestions: model.suggestions.slice(0, 250), suggestionCount: model.suggestions.length,
     events, inventory: communityInventory(model.groups, events, now), internalByKey, colleagues, canManage, uid: user.uid,
     followups: trackedRows(followups, model, events, rows, now),
-    comparison: Object.fromEntries(activeRows.map((row) => [row.key, {
-      mainArea: disclosedMainArea(row), parking: model.facts.get(row.key).parking, amenities: disclosedAmenities(row),
-      rooms: model.facts.get(row.key).rooms,
-    }])),
+    comparison: Object.fromEntries(activeRows.map((row) => {
+      const facts = model.facts.get(row.key);
+      const otherAreaBasis = facts.net || /室內|主建物|可使用|不含公設|使用面積/.test(row.areaText || '');
+      return [row.key, {
+        mainArea: disclosedMainArea(row), parking: facts.parking, amenities: disclosedAmenities(row),
+        rooms: facts.rooms, totalArea: !otherAreaBasis && facts.area > 0 ? facts.area : null,
+      }];
+    })),
   };
 }
 

@@ -549,16 +549,19 @@ function createGuishanMatcher(snapshot, a7 = { communities: [...a7Communities, .
     return { ...result, presale };
   }
 
-  async function communitySales(key, readRealPrice, rooms = null) {
+  async function communitySales(key, readRealPrice, rooms = null, { minArea = null, maxArea = null } = {}) {
     if (!entries.has(key)) return { sales: [], source: null };
     const data = await readRealPrice('sale');
     if (!data) return { sales: [], source: null };
     const since = new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10);
+    const areaFiltered = minArea !== null || maxArea !== null;
     const records = (byLocation(data).groups.get(key) || []).filter(({ row, layout }) =>
-      row.date >= since && Number(row.price) > 0 && (rooms === null || layout.rooms === rooms));
+      row.date >= since && Number(row.price) > 0 && (rooms === null || layout.rooms === rooms) &&
+      (!areaFiltered || (isKnownNumber(row.area) && row.area > 0 &&
+        (minArea === null || row.area >= minArea) && (maxArea === null || row.area <= maxArea))));
     const unique = [...new Map(records.map(({ row, where, floor, layout }) => {
       const key = [where.base, floor, where.unit, row.date, row.price].join('|');
-      return [key, { key, date: row.date, floor: floorLabel(floor), rooms: layout.rooms, area: row.area, price: row.price }];
+      return [key, { key, date: row.date, floor: floorLabel(floor), ...layout, area: row.area, price: row.price }];
     })).values()].sort((a, b) => b.date.localeCompare(a.date));
     return { count: unique.length, sales: unique.slice(0, 8), source: sourceLabel(data) };
   }
