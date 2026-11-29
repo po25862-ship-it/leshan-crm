@@ -13,6 +13,7 @@ const taipeiTime = new Intl.DateTimeFormat('zh-TW', {
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 });
 const pageSize = 25;
+const defaultListFilters = { query: '', area: 'all', kind: '', source: '', community: '' };
 const refreshInterval = 5 * 60 * 1000;
 const unknownCommunity = 'awaiting-community';
 const availabilityReasons = {
@@ -213,16 +214,12 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
   const { user } = useAuth();
   const [params, setParams] = useSearchParams();
   const deepKey = params.get('listing') || '';
-  const requestedPanel = params.get('panel') || 'changes';
+  const requestedPanel = params.get('panel') || (deepKey ? 'list' : 'changes');
   const panel = Object.hasOwn(patrolPanels, requestedPanel) ? requestedPanel : 'changes';
   const [catalog, setCatalog] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
-  const [query, setQuery] = useState('');
-  const [areaView, setAreaView] = useState('a7');
-  const [kind, setKind] = useState('');
-  const [source, setSource] = useState('');
-  const [communityKey, setCommunityKey] = useState('');
+  const [listFilters, setListFilters] = useState(defaultListFilters);
   const [page, setPage] = useState(1);
   const [openKey, setOpenKey] = useState('');
   const [importFile, setImportFile] = useState(null);
@@ -288,22 +285,18 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
 
   const rows = useMemo(() => new Map([...(catalog?.properties || []), ...(catalog?.availabilityReview || [])]
     .map((item) => [item.key, item])), [catalog]);
-  const deepRow = rows.get(deepKey);
-  const deepId = deepRow?.id;
-  const deepArea = deepRow?.availability ? 'availability' : 'all';
-
-  useEffect(() => {
-    if (!deepKey || !deepId) return;
-    setAreaView(deepArea);
-    setKind('');
-    setSource('');
-    setCommunityKey('');
-    setQuery(deepId);
-    setOpenKey(deepKey);
-    setPage(1);
-  }, [deepKey, deepId, deepArea]);
+  const linkedListing = panel === 'list' ? rows.get(deepKey) : null;
+  const filters = linkedListing
+    ? { ...defaultListFilters, area: linkedListing.availability ? 'availability' : 'all' }
+    : listFilters;
+  const { query, area: areaView, kind, source, community: communityKey } = filters;
 
   function setPanel(next) {
+    if (next === 'list') {
+      setListFilters(defaultListFilters);
+      setPage(1);
+      setOpenKey('');
+    }
     setParams({ panel: next }, { replace: true });
     setActionError('');
     setActionMessage('');
@@ -371,24 +364,17 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
       b.date.localeCompare(a.date) || a.key.localeCompare(b.key));
   const communities = [...groups].sort((a, b) => a[1].name.localeCompare(b[1].name, 'zh-TW'));
   const pageCount = Math.ceil(results.length / pageSize) || 1;
-  const currentPage = Math.min(page, pageCount);
+  const linkedIndex = linkedListing ? results.findIndex((item) => item.key === linkedListing.key) : -1;
+  const currentPage = linkedIndex >= 0 ? Math.floor(linkedIndex / pageSize) + 1 : Math.min(page, pageCount);
   const pageListings = results.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const expandedKey = linkedIndex >= 0 ? linkedListing.key : openKey;
+  const canClearFilters = Boolean(deepKey || query || areaView !== defaultListFilters.area || kind || source || communityKey);
 
-  function changeFilter(setter, value) {
-    setter(value);
-    setPage(1);
-    setOpenKey('');
-  }
-
-  function changePage(nextPage) {
+  function changeList(nextFilters, nextPage = 1, nextOpenKey = '') {
+    if (deepKey) setParams({ panel: 'list' }, { replace: true });
+    setListFilters(nextFilters);
     setPage(nextPage);
-    setOpenKey('');
-  }
-
-  function changeArea(value) {
-    changeFilter(setAreaView, value);
-    setCommunityKey('');
-    setSource('');
+    setOpenKey(nextOpenKey);
   }
 
   async function moveListing(item) {
@@ -396,7 +382,7 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
     setLoadError('');
     try {
       await catalogRequest(user, { listingKey: item.key, availabilityAction: item.availability ? 'restore' : 'review' });
-      setOpenKey('');
+      changeList(filters, currentPage);
       await load();
     } catch (error) {
       setLoadError(error.message);
@@ -432,8 +418,7 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
       const result = await catalogRequest(user, importFile);
       setImportMessage(result.imported ? `已匯入 ${result.count} 筆刊登。` : `這批 ${result.count} 筆刊登已在系統中。`);
       setImportFile(null);
-      setPage(1);
-      setOpenKey('');
+      changeList(filters);
       await load();
     } catch (error) {
       setImportError(error.message);
@@ -480,39 +465,43 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
     {loading && !catalog && <p role="status">載入巡查資料中…</p>}
     {catalog && panel === 'list' && <>
       <div className="guishan-filters">
-        <label>搜尋 <input type="search" value={query} placeholder="案名、社區、路段、格局或編號" onChange={(event) => changeFilter(setQuery, event.target.value)} /></label>
-        <label>範圍 <select value={currentArea} onChange={(event) => changeArea(event.target.value)}>
+        <label>搜尋 <input type="search" value={query} placeholder="案名、社區、路段、格局或編號" onChange={(event) => changeList({ ...filters, query: event.target.value })} /></label>
+        <label>範圍 <select value={currentArea} onChange={(event) => changeList({ ...filters, area: event.target.value, community: '', source: '' })}>
           {hasAreas && <option value="a7">A7 已辨識（{a7Listings.length} 筆）</option>}
           {hasAreas && <option value="a7-review">A7 待查（{a7Review.length} 筆）</option>}
           <option value="all">龜山全區（{listings.length} 筆）</option>
           <option value="availability">下架待確認（{availabilityReview.length} 筆）</option>
         </select></label>
-        <label>類別 <select value={kind} onChange={(event) => changeFilter(setKind, event.target.value)}>
+        <label>類別 <select value={kind} onChange={(event) => changeList({ ...filters, kind: event.target.value })}>
           <option value="">全部類別</option>
           {Object.entries(types).map(([type, label]) => <option key={type} value={type}>{label}</option>)}
         </select></label>
-        <label>來源 <select value={source} onChange={(event) => changeFilter(setSource, event.target.value)}>
+        <label>來源 <select value={source} onChange={(event) => changeList({ ...filters, source: event.target.value })}>
           <option value="">全部來源</option>
           {sources.map((name) => <option key={name} value={name}>{name}</option>)}
         </select></label>
-        <label className="guishan-community-filter">社區 <select value={selectedCommunity} onChange={(event) => changeFilter(setCommunityKey, event.target.value)}>
+        <label className="guishan-community-filter">社區 <select value={selectedCommunity} onChange={(event) => changeList({ ...filters, community: event.target.value })}>
           <option value="">全部社區（{otherFilters.length}）</option>
           {communities.map(([key, group]) => <option key={key} value={key}>{group.name}（{group.count}）</option>)}
         </select></label>
       </div>
-      <p className="guishan-count" aria-live="polite">
-        {currentArea === 'a7' && `${new Set(results.map((item) => communityOf(item).key)).size} 個 A7 社區 · `}
-        {results.length} 筆刊登{results.length !== areaListings.length && `／共 ${areaListings.length} 筆`}
-      </p>
+      <div className="guishan-list-summary">
+        <p className="guishan-count" aria-live="polite">
+          {currentArea === 'a7' && `${new Set(results.map((item) => communityOf(item).key)).size} 個 A7 社區 · `}
+          {results.length} 筆刊登{currentArea !== 'availability' && results.length !== listings.length && `／龜山全區共 ${listings.length} 筆`}
+          {currentArea === 'availability' && results.length !== availabilityReview.length && `／下架待確認共 ${availabilityReview.length} 筆`}
+        </p>
+        <button type="button" className="btn ghost" disabled={!canClearFilters} onClick={() => changeList(defaultListFilters)}>清除篩選</button>
+      </div>
       {!results.length && <p>{currentArea === 'availability' && !availabilityReview.length ? '目前沒有下架待確認的刊登。' :
         listings.length || availabilityReview.length ? '沒有符合篩選的刊登。' : '尚未匯入巡查快照。'}</p>}
       {!!results.length && <ul className="guishan-listings">
         {pageListings.map((item) => {
-          const open = openKey === item.key;
+          const open = expandedKey === item.key;
           const community = communityOf(item);
           const matches = workbench?.internalByKey[item.key];
           return <li key={item.key}>
-            <button type="button" className="guishan-listing-toggle" aria-expanded={open} onClick={() => setOpenKey(open ? '' : item.key)}>
+            <button type="button" className="guishan-listing-toggle" aria-expanded={open} onClick={() => changeList(filters, currentPage, open ? '' : item.key)}>
               <span className="guishan-listing-name"><strong>{item.title}</strong><small>
                 <span className="guishan-community-name">{community.name || (community.status === 'conflict' ? '社區待核對' : '社區待辨識')}</span>
                 {item.address && ` · ${item.address}`}
@@ -528,9 +517,9 @@ export default function GuishanMarketCatalog({ importEnabled = false }) {
         })}
       </ul>}
       {pageCount > 1 && <nav className="guishan-pagination" aria-label="巡查資料分頁">
-        <button type="button" className="btn ghost" onClick={() => changePage(currentPage - 1)} disabled={currentPage <= 1}>上一頁</button>
+        <button type="button" className="btn ghost" onClick={() => changeList(filters, currentPage - 1)} disabled={currentPage <= 1}>上一頁</button>
         <span>{currentPage}／{pageCount}</span>
-        <button type="button" className="btn ghost" onClick={() => changePage(currentPage + 1)} disabled={currentPage >= pageCount}>下一頁</button>
+        <button type="button" className="btn ghost" onClick={() => changeList(filters, currentPage + 1)} disabled={currentPage >= pageCount}>下一頁</button>
       </nav>}
     </>}
   </section>;

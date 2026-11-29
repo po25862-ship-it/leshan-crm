@@ -52,12 +52,12 @@
 
 .guishan-filters {
   display: grid;
-  grid-template-columns: minmax(11rem, 2fr) minmax(10rem, 1fr) repeat(2, minmax(7rem, 1fr)) minmax(10rem, 1.45fr);
+  grid-template-columns: minmax(11rem, 1.8fr) minmax(12rem, 1.55fr) repeat(2, minmax(7rem, 1fr)) minmax(10rem, 1.35fr);
   gap: .75rem;
   margin: 1rem 0;
 }
 
-.guishan-filters label { display: grid; gap: .25rem; font-weight: 650; }
+.guishan-filters label { display: grid; gap: .25rem; min-width: 0; font-weight: 650; }
 .guishan-filters input,
 .guishan-filters select {
   width: 100%;
@@ -72,7 +72,15 @@
   font-weight: 400;
 }
 
-.guishan-count { margin: .75rem 0; }
+.guishan-list-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem 1rem;
+  margin: .75rem 0;
+}
+.guishan-count { margin: 0; }
 
 .guishan-listings {
   padding: 0;
