@@ -154,6 +154,48 @@ test('failed cloud save stops preview and reports the failure',async()=>{
  failSave=true;await act(async()=>root.render(<PropertySurvey/>));edit('survey-case_name','失敗案');await act(async()=>button('產生／更新預覽').click());
  expect(renderSurveyCanvas).not.toHaveBeenCalled();expect(container.querySelector('[role="alert"]').textContent).toContain('儲存失敗測試');expect(button('產生／更新預覽').disabled).toBe(false);
 });
+test('direct print waits for the saved preview to decode, reuses it, and renders new changes',async()=>{
+ const decode=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'decode');
+ let finishImage;
+ const decodeImage=jest.fn().mockImplementationOnce(()=>new Promise(resolve=>{finishImage=resolve;})).mockResolvedValue(undefined);
+ Object.defineProperty(HTMLImageElement.prototype,'decode',{configurable:true,value:decodeImage});
+ const print=jest.spyOn(window,'print').mockImplementation(()=>{});
+ try{
+  await act(async()=>root.render(<PropertySurvey/>));
+  edit('survey-case_name','列印測試');edit('survey-sale_floor','3');
+  await act(async()=>button('列印物調').click());
+  expect(button('列印物調').disabled).toBe(true);
+  expect(print).not.toHaveBeenCalled();
+  expect(document.body.querySelector(':scope > .survey-print-sheet img').getAttribute('src')).toBe('data:image/png;base64,preview');
+  await act(async()=>finishImage());
+  expect(print).toHaveBeenCalledTimes(1);
+  expect(button('列印物調').disabled).toBe(false);
+  await act(async()=>button('列印物調').click());
+  expect(print).toHaveBeenCalledTimes(2);
+  expect(renderSurveyCanvas).toHaveBeenCalledTimes(1);
+  edit('survey-sale_floor','4');
+  expect(document.body.querySelector('.survey-print-sheet')).toBeNull();
+  await act(async()=>button('列印物調').click());
+  const saveCalls=calls.filter(call=>call.options.method==='POST').map(call=>JSON.parse(call.options.body)).filter(body=>body.action==='save');
+  expect(saveCalls.map(body=>body.record.salesData.sale_floor)).toEqual(['3','4']);
+  expect(renderSurveyCanvas).toHaveBeenLastCalledWith(expect.objectContaining({salesData:expect.objectContaining({sale_floor:'4'})}));
+  expect(print).toHaveBeenCalledTimes(3);
+ }finally{
+  print.mockRestore();
+  if(decode)Object.defineProperty(HTMLImageElement.prototype,'decode',decode);
+  else delete HTMLImageElement.prototype.decode;
+ }
+});
+test('direct print stops when the current survey cannot be saved',async()=>{
+ const print=jest.spyOn(window,'print').mockImplementation(()=>{});
+ try{
+  failSave=true;await act(async()=>root.render(<PropertySurvey/>));edit('survey-case_name','無法儲存');
+  await act(async()=>button('列印物調').click());
+  expect(print).not.toHaveBeenCalled();
+  expect(renderSurveyCanvas).not.toHaveBeenCalled();
+  expect(container.querySelector('[role="alert"]').textContent).toContain('儲存失敗測試');
+ }finally{print.mockRestore();}
+});
 test('saving gives immediate busy feedback, blocks duplicate clicks and confirms only a successful response',async()=>{
  await act(async()=>root.render(<PropertySurvey/>));edit('survey-case_name','防止重複儲存');
  const original=global.fetch;let finish;
@@ -166,13 +208,14 @@ test('saving gives immediate busy feedback, blocks duplicate clicks and confirms
  expect(button('儲存案件').getAttribute('data-state')).toBe('success');expect(button('儲存案件').textContent).toBe('已儲存');
  expect(button('儲存案件').disabled).toBe(false);
 });
-test('mobile toolbar keeps three compact controls and offers all export formats inside Downloads',async()=>{
+test('mobile toolbar includes direct print and offers all export formats inside Downloads',async()=>{
  const width=window.innerWidth;
  try{
   window.innerWidth=390;await act(async()=>root.render(<PropertySurvey/>));
   const toolbar=container.querySelector('.survey-toolbar-main');
-  expect(toolbar.querySelectorAll(':scope > button')).toHaveLength(2);
+  expect(toolbar.querySelectorAll(':scope > button')).toHaveLength(3);
   expect(button('產生／更新預覽').textContent).toBe('預覽');expect(button('儲存案件').textContent).toBe('儲存');
+  expect(button('列印物調').textContent).toBe('列印');
   const menu=toolbar.querySelector('details');expect(menu.querySelector('summary').textContent).toBe('下載');
   expect([...menu.querySelectorAll('button')].map(el=>el.textContent)).toEqual(['下載 Word','下載 PDF','下載 JPG']);
   act(()=>{window.innerWidth=1280;window.dispatchEvent(new Event('resize'));});

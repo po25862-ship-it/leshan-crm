@@ -1,6 +1,7 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
+import {createPortal,flushSync} from 'react-dom';
 import {useSearchParams} from 'react-router-dom';
-import {FileText,Save,Plus,RefreshCw,Upload,Download,Check,LoaderCircle,ChevronDown,Image as ImageIcon} from 'lucide-react';
+import {FileText,Save,Plus,RefreshCw,Upload,Download,Printer,Check,LoaderCircle,ChevronDown,Image as ImageIcon} from 'lucide-react';
 import {useAuth} from '../AuthContext';
 import {useCollection} from '../hooks/useCollection';
 import {useIsMobile} from '../hooks/useIsMobile';
@@ -41,6 +42,7 @@ export default function PropertySurvey(){
   const [communityDefaults,setCommunityDefaults]=useState([]);
   const [communityMaster,setCommunityMaster]=useState(STARTER_MASTER);
   const [canManageCommunity,setCanManageCommunity]=useState(false);
+  const printImage=useRef(null);
   const isMobile=useIsMobile(),toolbar=useRef(null),downloadMenu=useRef(null);useStickyToolbarOffset(toolbar,isMobile);
   useEffect(()=>{if(busy&&downloadMenu.current)downloadMenu.current.open=false;},[busy]);
   useEffect(()=>()=>{operation.current++;const job=photoJob.current;photoJob.current=null;job?.abort();lastPhoto.current=null;},[]);
@@ -98,9 +100,27 @@ export default function PropertySurvey(){
     setNotice('已重新讀取店內社區主檔。');
   },'reload-community-master');}
   async function saveSnapshot(){const normalized=model.normalizeDraft(record);canHydrateDefaults.current=false;const result=await request(user,{action:'save',record:{...normalized,...(record.id?{id:record.id,revision:record.revision}:{})}}),next={...normalized,...result};delete next.ok;setRecord(next);dirty.current=false;setNotice('已儲存到雲端案件記錄（'+new Date(result.updatedAt).toLocaleTimeString('zh-TW',{timeZone:'Asia/Taipei'})+'）。');await refresh();return next;}
-  async function ensurePreview(){if(preview)return {canvas:preview.canvas,record};setNotice('正在儲存到雲端…');const saved=await saveSnapshot();setNotice('案件已自動儲存，正在產生物調預覽…');const canvas=await renderSurveyCanvas(saved);setPreview({canvas,url:canvas.toDataURL('image/png')});setNotice('案件已自動儲存；預覽已更新，共 1 頁。');return {canvas,record:saved};}
+  async function ensurePreview(){
+    if(preview)return {...preview,record};
+    setNotice('正在儲存到雲端…');
+    const saved=await saveSnapshot();
+    setNotice('案件已自動儲存，正在產生物調預覽…');
+    const canvas=await renderSurveyCanvas(saved);
+    const next={canvas,url:canvas.toDataURL('image/png')};
+    setPreview(next);
+    setNotice('案件已自動儲存；預覽已更新，共 1 頁。');
+    return {...next,record:saved};
+  }
   const previewNow=()=>perform(async()=>{setPreview(null);setNotice('正在儲存到雲端…');const saved=await saveSnapshot();setNotice('案件已自動儲存，正在產生物調預覽…');const canvas=await renderSurveyCanvas(saved);setPreview({canvas,url:canvas.toDataURL('image/png')});setTab('preview');setNotice('案件已自動儲存；預覽已更新，共 1 頁。');},'preview');
   async function download(kind){await perform(async()=>{const result=await ensurePreview(),name=result.record.salesData.case_name+'_物調';let blob;if(kind==='docx')blob=await surveyWord(result.record);else if(kind==='pdf')blob=await surveyPdf(result.canvas,name);else blob=await new Promise(resolve=>result.canvas.toBlob(resolve,'image/jpeg',.94));if(!blob)throw new Error('檔案無法產生，請稍後再試。');downloadSurvey(blob,name+'.'+kind);setNotice('案件已儲存；'+kind.toUpperCase()+' 已產生，下載即將開始。');},'download-'+kind);}
+  const printSurvey=()=>perform(async()=>{
+    const {canvas,url}=await ensurePreview();
+    if(!printImage.current)flushSync(()=>setPreview({canvas,url}));
+    const image=printImage.current;
+    if(!image)return;
+    try{await image.decode();}catch{throw new Error('無法載入列印圖片，請更新預覽後再試。');}
+    if(printImage.current===image&&image.getAttribute('src')===url)window.print();
+  },'print');
   async function load(id){if(dirty.current&&!window.confirm('目前修改尚未存入雲端，確定載入其他案件嗎？'))return;canHydrateDefaults.current=false;await perform(async()=>{const result=await request(user,null,id);resetPhotoStatus();setRecord(result.record);setPreview(null);setTab('edit');dirty.current=false;setNotice('已載入「'+result.record.salesData.case_name+'」。');});}
   function newCase(){if(dirty.current&&!window.confirm('目前修改尚未存入雲端，確定開始新案件嗎？'))return;resetPhotoStatus();canHydrateDefaults.current=true;setRecord({...empty(record),salesData:contactsForNew()});setPreview(null);setTab('edit');setNotice(getSalesDefaults()?'已開始新案件，已帶入記住的業務名單。':'已開始新案件。');setError('');dirty.current=false;setPropertyId('');}
   function cancelPhoto(){const job=photoJob.current;if(!job)return;photoJob.current=null;operation.current++;job.abort();busyRef.current=false;setBusy(false);setBusyAction('');setPhotoTask(null);lastPhoto.current=null;setPhotoError('');setNotice('已取消照片處理，原有照片及文字仍保留。');}
@@ -125,11 +145,12 @@ export default function PropertySurvey(){
   function bringFromCrm(){const property=properties.find(p=>p.id===propertyId);if(!property)return;if(dirty.current&&!window.confirm('帶入 CRM 資料將取代目前物調內容，確定繼續嗎？'))return;resetPhotoStatus();canHydrateDefaults.current=true;setRecord(draftFromProperty(property));setPreview(null);dirty.current=true;setNotice('已帶入 CRM 物件及可用的社區資料，請核對其餘欄位。');}
   const visibleCases=cases.filter(c=>[c.case_name,c.address].some(v=>String(v||'').includes(historyFilter.trim())));
   return <main className="survey-tool">
-    <header className="survey-heading"><div><p className="survey-eyebrow">樂善房仲 CRM</p><h2><FileText size={24}/>物調製作</h2><p>填寫資料、預覽，再下載。產生預覽前自動儲存到雲端，各裝置可接續使用。</p></div><button className="btn ghost" disabled={busy} onClick={newCase}><Plus size={16}/>新案件</button></header>
+    <header className="survey-heading"><div><p className="survey-eyebrow">樂善房仲 CRM</p><h2><FileText size={24}/>物調製作</h2><p>填寫資料後可預覽、列印或下載。產生預覽時會自動儲存到雲端。</p></div><button className="btn ghost" disabled={busy} onClick={newCase}><Plus size={16}/>新案件</button></header>
     <div className="survey-toolbar" ref={toolbar} aria-label="物調操作列">
       <div className="survey-toolbar-main">
         <AsyncActionButton type="button" aria-label="產生／更新預覽" icon={ImageIcon} disabled={busy} busy={busyAction==='preview'} busyLabel={isMobile?'處理中…':'正在儲存並產生預覽…'} success={completedAction==='preview'} successLabel={isMobile?'已更新':'預覽已更新'} onClick={previewNow}>{isMobile?'預覽':'產生／更新預覽'}</AsyncActionButton>
         <AsyncActionButton type="button" aria-label="儲存案件" className="btn ghost" icon={Save} disabled={busy} busy={busyAction==='save'} busyLabel="儲存中…" success={completedAction==='save'} successLabel="已儲存" onClick={()=>perform(saveSnapshot,'save')}>{isMobile?'儲存':'儲存案件'}</AsyncActionButton>
+        <AsyncActionButton type="button" aria-label="列印物調" className="btn ghost" icon={Printer} disabled={busy} busy={busyAction==='print'} busyLabel={isMobile?'處理中…':'正在準備列印…'} onClick={printSurvey}>{isMobile?'列印':'列印物調'}</AsyncActionButton>
         {isMobile?<details className="survey-download-menu" ref={downloadMenu}><summary className="btn ghost" aria-label="下載物調檔案" aria-disabled={busy} aria-busy={busyAction.startsWith('download-')} onClick={event=>{if(busy)event.preventDefault();}}>{busyAction.startsWith('download-')?<LoaderCircle className="async-action-spinner" size={16} aria-hidden="true"/>:completedAction.startsWith('download-')?<Check size={16} aria-hidden="true"/>:<Download size={16} aria-hidden="true"/>}{busyAction.startsWith('download-')?'製作中':'下載'}<ChevronDown size={13} aria-hidden="true"/></summary><div className="survey-download-options">{['docx','pdf','jpg'].map(kind=><button type="button" className="btn ghost" key={kind} disabled={busy} onClick={()=>{downloadMenu.current.open=false;download(kind);}}>下載 {kind==='docx'?'Word':kind.toUpperCase()}</button>)}</div></details>:['docx','pdf','jpg'].map(kind=><AsyncActionButton type="button" aria-label={'下載 '+(kind==='docx'?'Word':kind.toUpperCase())} className="btn ghost" key={kind} icon={Download} disabled={busy} busy={busyAction==='download-'+kind} busyLabel={'正在製作 '+(kind==='docx'?'Word':kind.toUpperCase())+'…'} success={completedAction==='download-'+kind} successLabel="檔案已完成" onClick={()=>download(kind)}>下載 {kind==='docx'?'Word':kind.toUpperCase()}</AsyncActionButton>)}
       </div>
       {photoTask&&<button type="button" className="btn ghost survey-toolbar-cancel" onClick={cancelPhoto}>取消照片處理</button>}
@@ -167,5 +188,6 @@ export default function PropertySurvey(){
       </div><SurveySellingPoints value={record.sellingPointsText||''} emphasis={record.sellingPointEmphasis} onChange={sellingPointsText=>change({sellingPointsText})} onEmphasisChange={sellingPointEmphasis=>change({sellingPointEmphasis})} onAnalyze={()=>analyze('selling_points')} disabled={busy}/></section>
     </fieldset>}
     {tab==='preview'&&<section className="survey-preview">{preview?<><p>第 1 頁／共 1 頁 · 案件已儲存於雲端</p><img src={preview.url} alt={(record.salesData?.case_name||'物調')+'完整預覽圖'}/></>:<div className="panel"><h3>先核對資料，再產生預覽</h3><p>點上方「產生／更新預覽」，會先儲存案件，再顯示完整物調表。修改資料或照片後，請更新預覽。</p></div>}</section>}
+    {preview&&createPortal(<div className="survey-print-sheet" aria-hidden="true"><img ref={printImage} src={preview.url} alt=""/></div>,document.body)}
   </main>;
 }
