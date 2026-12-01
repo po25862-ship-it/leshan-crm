@@ -48,7 +48,8 @@
 .survey-print-sheet{display:none}
 
 @media (max-width:380px){
-  .survey-tool .survey-toolbar-main>.async-action-button:not([aria-busy="true"])>svg{display:none}
+  .survey-toolbar-main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch}
+  .survey-download-menu>summary{width:100%}
 }
 
 @media print{
