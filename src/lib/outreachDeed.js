@@ -1,4 +1,6 @@
 import { parse } from 'parse5';
+import { normalizeCaseAddress } from './taiwanAddress';
+export { normalizeCaseAddress } from './taiwanAddress';
 
 export const MAX_SOURCE_BYTES = 5 * 1024 * 1024;
 export const SOURCE_DETAILS = ['propertyAddress','buildingNo','landNo','completedOn','mainArea','accessoryArea','balconyArea','canopyArea','commonArea','parkingArea','totalArea','netArea','parkingNo','parkingType','floor','totalFloors','purpose','material','title','listingNo','url','price','layout','parkingPrice','managementFee','listingArea','listingAddress','listingFloor'];
@@ -21,15 +23,6 @@ const fraction = value => { const match = compact(value).match(/(\d+)分之(\d+)
 const area = value => value == null ? null : Number((value * PING).toFixed(8));
 const rocd = value => { const m = compact(value).match(/(?:民國)?(\d{2,3})年(\d{1,2})月(\d{1,2})日/); return m ? `${Number(m[1]) + 1911}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}` : ''; };
 const filename = value => { if(String(value).startsWith('data:'))return '';try { return decodeURIComponent(String(value).split(/[?#]/)[0]).replace(/\\/g,'/').split('/').pop(); } catch { return ''; } };
-function chineseNumber(value) {
-  const map = {'〇':0,'零':0,'一':1,'二':2,'兩':2,'三':3,'四':4,'五':5,'六':6,'七':7,'八':8,'九':9};
-  if (!/[十百]/.test(value)) return [...value].map(c => map[c] ?? c).join('');
-  let sum = 0, current = 0; for (const c of value) { if (c === '十' || c === '百') { sum += (current || 1) * (c === '十' ? 10 : 100); current = 0; } else current = map[c] || 0; } return String(sum + current);
-}
-export function normalizeCaseAddress(value) {
-  return compact(value).replace(/[，,。．.]/g,'').replace(/([零〇一二兩三四五六七八九十百]+)(?=[段巷弄號樓層鄰])/g, chineseNumber)
-    .replace(/([市縣][^市縣路街]{1,6}[區鄉鎮市])([^路街道段巷弄號]{1,12}[里村])?(?:[\d]+鄰)?/, '$1');
-}
 export function hasMailingDoorNumber(value) {
   return /[\d零〇一二兩三四五六七八九十百千]+(?:[-之][\d零〇一二兩三四五六七八九十百千]+)?號/.test(compact(value));
 }

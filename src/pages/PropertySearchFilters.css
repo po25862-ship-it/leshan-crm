@@ -81,3 +81,9 @@
   .property-search-panel .property-search-field input,
   .property-search-panel .property-search-field select { font-size: calc(16px * var(--crm-font-scale,1)); }
 }
+.property-status-tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+.property-status-tabs>.btn{min-height:44px;text-align:center;white-space:normal}
+.property-development-summary{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:14px;padding:12px 14px;border:1px solid var(--border);border-radius:10px;background:var(--accent-soft)}
+.property-development-summary p{margin:0;color:var(--text);line-height:1.55}
+.property-development-summary p+p{margin-top:4px;color:var(--muted)}
+@media(max-width:600px){.property-status-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}}

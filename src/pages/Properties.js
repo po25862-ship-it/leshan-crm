@@ -39,6 +39,7 @@ import PropertyTagPicker, { PropertyTagBadges, PropertyViewingMethodField } from
 import PropertyListTags from "./PropertyListTags";
 import PropertyWebsiteReportImport from "./PropertyWebsiteReportImport";
 import { PROPERTY_SORT_OPTIONS, sortProperties } from "../lib/propertySort";
+import { propertyDevelopmentWorklist } from "../lib/propertyDevelopment";
 import { displayPropertyAgent } from "../lib/propertyAgent";
 import { getPropertyParkingNumber } from "../lib/propertyParkingNumber";
 import { matchesWebsiteFilter, propertyWebsiteStatus, withoutWebsiteScanFields } from "../lib/propertyWebsite";
@@ -230,7 +231,7 @@ export default function Properties() {
   const { user } = useAuth();
   const isMobile = useIsMobile();
   const { agid } = usePersonalAgid();
-  const { items, add, update, remove } = useCollection("properties", "createdAt");
+  const { items, add, update, remove, loading, error, refresh } = useCollection("properties", "createdAt");
   const sharedChoices = useMemo(() => sharedPropertyChoices(items), [items]);
   const floorplansByAddress = useMemo(() => indexRememberedFloorplans(items), [items]);
   const withKnownFloorplans = useCallback((item) => ({
@@ -304,7 +305,8 @@ export default function Properties() {
   const [bathFilter, setBathFilter] = useState("");
   const [bathMode, setBathMode] = useState("eq");
   const [activeCategory, setActiveCategory] = useState("全部");
-  const [viewMode, setViewMode] = useState("active"); // active | onHold | sold
+  const [viewMode, setViewMode] = useState("active"); // active | onHold | sold | development
+  const [developmentRefreshing, setDevelopmentRefreshing] = useState(false);
   const [sortBy, setSortBy] = useState("newest");
   const [importing, setImporting] = useState(false);
   const [importAnalysis, setImportAnalysis] = useState(null);
@@ -734,11 +736,21 @@ export default function Properties() {
   };
 
   // ---- 分類與狀態統計 ----
-  const byStatus = (s) => items.filter((p) => (p.status || "active") === s);
-  const activeItems = byStatus("active");
-  const onHoldItems = byStatus("onHold");
-  const soldItems = byStatus("sold");
-  const pool = viewMode === "active" ? activeItems : viewMode === "onHold" ? onHoldItems : soldItems;
+  const { activeItems, onHoldItems, soldItems, development } = useMemo(() => {
+    const byStatus = (status) => items.filter((property) => (property.status || "active") === status);
+    const activeItems = byStatus("active");
+    const onHoldItems = byStatus("onHold");
+    const soldItems = byStatus("sold");
+    return { activeItems, onHoldItems, soldItems, development: propertyDevelopmentWorklist(onHoldItems, activeItems) };
+  }, [items]);
+  const developmentMode = viewMode === "development";
+  const sortViewMode = developmentMode ? "onHold" : viewMode;
+  const pool = ({ active: activeItems, onHold: onHoldItems, sold: soldItems, development: development.candidates })[viewMode] || soldItems;
+  const reloadDevelopment = async () => {
+    setDevelopmentRefreshing(true);
+    try { await refresh(); } catch { /* The collection reports its read error. */ }
+    finally { setDevelopmentRefreshing(false); }
+  };
 
   const matchesPropertyFilters = (p, ignoreCategory = false, ignorePriority = false) => {
     if (!ignorePriority && !matchesPriorityFilter(priorities.get(p.id), priorityFilter)) return false;
@@ -767,7 +779,7 @@ export default function Properties() {
     return matchesPropertyKeyword(p, keyword);
   };
 
-  const priorityPool = pool.filter((p) => matchesPropertyFilters(p, false, true));
+  const priorityPool = developmentMode ? [] : pool.filter((p) => matchesPropertyFilters(p, false, true));
   const priorityCounts = countPriorityGroups(priorityPool, priorities);
   const priorityTargets = priorityPool.filter((p) => (p.status || "active") === "active" && priorities.has(p.id) && propertyUnitPrice(p, "net") !== null);
 
@@ -794,14 +806,14 @@ export default function Properties() {
     setPriorityRefresh((current) => ({ ...current, running: false, message: `已停止；完成 ${current.completed} 筆，其餘可稍後繼續更新。` }));
   };
 
-  const filtered = sortProperties(pool.filter((p) => matchesPropertyFilters(p)), sortBy, { unitPriceBasis, viewMode });
+  const filtered = sortProperties(pool.filter((p) => matchesPropertyFilters(p, false, developmentMode)), sortBy, { unitPriceBasis, viewMode: sortViewMode });
   const displayedProperties = [...filtered];
   const openProperty = showForm && editingId && priorityFilter !== "all" && items.find((item) => item.id === editingId);
   const retainOpenProperty = openProperty && (openProperty.status || "active") === viewMode
     && matchesPropertyFilters(openProperty, false, true) && !filtered.some((item) => item.id === editingId);
   if (retainOpenProperty) displayedProperties.splice(Math.min(detailRowPosition, displayedProperties.length), 0, openProperty);
   const selectedProperties = Array.from(selectedIds, (id) => items.find((item) => item.id === id)).filter(Boolean);
-  const categoryPool = pool.filter((p) => matchesPropertyFilters(p, true));
+  const categoryPool = pool.filter((p) => matchesPropertyFilters(p, true, developmentMode));
   const categoryCounts = {};
   categoryPool.forEach((p) => {
     const category = p.category || "未分類";
@@ -811,6 +823,7 @@ export default function Properties() {
     active: activeItems.filter((p) => matchesPropertyFilters(p)).length,
     onHold: onHoldItems.filter((p) => matchesPropertyFilters(p)).length,
     sold: soldItems.filter((p) => matchesPropertyFilters(p)).length,
+    development: development.candidates.filter((p) => matchesPropertyFilters(p, false, true)).length,
   };
 
   const advancedFilterCount = [
@@ -1436,17 +1449,27 @@ export default function Properties() {
       )}
 
       {/* 狀態切換 */}
-      <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
-        <button className={viewMode === "active" ? "btn" : "btn ghost"} onClick={() => { setViewMode("active"); setShowForm(false); }}>
-          在售（{statusCounts.active}）
-        </button>
-        <button className={viewMode === "onHold" ? "btn" : "btn ghost"} onClick={() => { setViewMode("onHold"); setSortBy("newest"); setShowForm(false); }}>
-          暫時不賣（{statusCounts.onHold}）
-        </button>
-        <button className={viewMode === "sold" ? "btn" : "btn ghost"} onClick={() => { setViewMode("sold"); setShowForm(false); }}>
-          已售出（{statusCounts.sold}）
-        </button>
+      <div className="property-status-tabs" role="group" aria-label="物件清單分類">
+        {[...STATUS_ORDER, "development"].map((mode) => (
+          <button type="button" key={mode} aria-pressed={viewMode === mode} className={viewMode === mode ? "btn" : "btn ghost"} onClick={() => {
+            setViewMode(mode);
+            if (mode === "onHold" || mode === "development") setSortBy("newest");
+            setShowForm(false);
+          }}>
+            {mode === "development" ? "逾期案件可開發" : STATUS_LABELS[mode]}（{statusCounts[mode]}）
+          </button>
+        ))}
       </div>
+      {developmentMode && (
+        <section className="property-development-summary" aria-label="逾期案件比對結果">
+          <div role="status">
+            <p>{loading || developmentRefreshing ? "正在讀取物件並比對地址…" : "這裡列出在整份「在售」清單中找不到同址的暫時不賣案件，可再確認委託狀況。"}</p>
+            {!loading && !developmentRefreshing && development.pending.length > 0 && <p>另有 {development.pending.length} 筆地址待確認。</p>}
+            {error && <p>無法讀取最新物件，請重新比對。</p>}
+          </div>
+          <button type="button" className="btn ghost" onClick={reloadDevelopment} disabled={loading || developmentRefreshing}>重新比對</button>
+        </section>
+      )}
 
       {/* 分類篩選 */}
       <div className="property-category-filter" style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 18 }}>
@@ -1475,7 +1498,7 @@ export default function Properties() {
         ))}
       </div>
 
-      <section className="property-priority-worklist" aria-label="案件處理分類">
+      {!developmentMode && <section className="property-priority-worklist" aria-label="案件處理分類">
         <details className="property-priority-disclosure">
           <summary>
             <strong>案件處理</strong>
@@ -1502,7 +1525,7 @@ export default function Properties() {
         <div className="property-priority-progress" role="status">{priorityRefresh.running ? `正在檢查本次範圍 ${priorityRefresh.total} 筆，已完成 ${priorityRefresh.completed} 筆。` : priorityRefresh.message || "按「更新案件判斷」，一次檢查目前範圍，不用逐筆開啟。"}</div>
           </div>
         </details>
-      </section>
+      </section>}
 
       <section className="property-search-panel" data-collapsed={!showSearchFilters} aria-label="物件搜尋條件" onChangeCapture={closeBrowsingDetail}>
         <div className="property-search-heading">
@@ -1570,7 +1593,7 @@ export default function Properties() {
           </div>
           <label className="property-search-field property-search-wide" htmlFor="property-sort">排序方式
             <select id="property-sort" value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
-              {PROPERTY_SORT_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.value === "newest" && viewMode === "onHold" ? "最近轉暫時不賣優先" : option.label}{option.value.startsWith("unit-price") ? `（${unitPriceBasis === "net" ? "扣車位" : "含車簡算"}）` : ""}</option>)}
+              {PROPERTY_SORT_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.value === "newest" && sortViewMode === "onHold" ? "最近轉暫時不賣優先" : option.label}{option.value.startsWith("unit-price") ? `（${unitPriceBasis === "net" ? "扣車位" : "含車簡算"}）` : ""}</option>)}
             </select>
           </label>
         </div>
@@ -2057,7 +2080,7 @@ export default function Properties() {
       <div className="panel properties-list">
         {displayedProperties.length === 0 && (
           <div className="empty-state">
-            <div className="big">{items.length === 0 ? "還沒有物件資料" : "找不到符合的物件"}</div>
+            <div className="big">{developmentMode && (loading || developmentRefreshing) ? "比對中…" : developmentMode && !development.candidates.length ? "目前沒有可開發候選案件" : items.length === 0 ? "還沒有物件資料" : "找不到符合的物件"}</div>
             {items.length === 0 && "點右上角「＋ 新增物件」開始建檔，或用「匯入 Excel」批次匯入"}
           </div>
         )}
@@ -2092,7 +2115,7 @@ export default function Properties() {
               <PropertyListTags property={p} choices={sharedChoices.tags} onSave={tags => saveListTags(p.id, tags)} />
               {choiceText(p.viewingMethod) && <div className="meta">帶看方式：{p.viewingMethod}</div>}
               {retainOpenProperty && p.id === editingId && <div className="property-priority-progress">這筆案件的分類已更新；關閉資料後會從目前分類隱藏。</div>}
-              {priorityFilter !== "all" && priorities.get(p.id) && <div className="property-priority-task">
+              {!developmentMode && priorityFilter !== "all" && priorities.get(p.id) && <div className="property-priority-task">
                 <strong>{priorities.get(p.id).reason}</strong>
                 <span>{priorities.get(p.id).next}</span>
                 <button type="button" className="btn ghost" onClick={(event) => {
