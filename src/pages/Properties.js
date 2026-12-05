@@ -34,6 +34,7 @@ import ReverseMatchesPanel from "./ReverseMatchesPanel";
 import MarketIntelligence from "./MarketIntelligence";
 import a7Communities from "../lib/a7-communities.json";
 import { matchesPropertyKeyword } from "../lib/propertyKeywordSearch";
+import { matchesPropertyStore, propertyStoreOptions } from "../lib/propertyStore";
 import { choiceText, propertyTags, uniqueChoices, sharedPropertyChoices, propertyChoiceFields, propertyTagFields, matchesPropertyTags } from "../lib/propertyChoices";
 import PropertyTagPicker, { PropertyTagBadges, PropertyViewingMethodField } from "./PropertyTagPicker";
 import PropertyListTags from "./PropertyListTags";
@@ -286,6 +287,8 @@ export default function Properties() {
   const [maxAge, setMaxAge] = useState("");
   const [businessAreaFilter, setBusinessAreaFilter] = useState("");
   const businessAreaOptions = useMemo(() => propertyBusinessAreaOptions(items), [items]);
+  const [storeFilter, setStoreFilter] = useState("");
+  const storeOptions = useMemo(() => propertyStoreOptions(items), [items]);
   const communityChoices = useMemo(() => uniqueChoices([...A7_COMMUNITY_NAMES, ...items.map(item => item.communityName)]), [items]);
   const agentChoices = useMemo(() => uniqueChoices(items.map(item => item.agentInfo)).map(value => ({ value, label: displayPropertyAgent(value) })), [items]);
   const [cityFilter, setCityFilter] = useState("");
@@ -755,6 +758,7 @@ export default function Properties() {
   const matchesPropertyFilters = (p, ignoreCategory = false, ignorePriority = false) => {
     if (!ignorePriority && !matchesPriorityFilter(priorities.get(p.id), priorityFilter)) return false;
     if (!ignoreCategory && activeCategory !== "全部" && (p.category || "未分類") !== activeCategory) return false;
+    if (!matchesPropertyStore(p, storeFilter)) return false;
     if (minPrice && Number(p.totalPrice || 0) < Number(minPrice)) return false;
     if (maxPrice && Number(p.totalPrice || 0) > Number(maxPrice)) return false;
     if (!matchesUnitPrice(p, minUnitPrice, maxUnitPrice, unitPriceBasis)) return false;
@@ -865,6 +869,7 @@ export default function Properties() {
     setMinAge("");
     setMaxAge("");
     setBusinessAreaFilter("");
+    setStoreFilter("");
     setCityFilter("");
     setDistrictFilter("");
     setRoomMode("eq");
@@ -1545,6 +1550,10 @@ export default function Properties() {
           <label className="property-search-field property-search-wide">關鍵字／業務姓名
             <input value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="輸入關鍵字或業務姓名，例如 a7、董韋伶" />
           </label>
+          <div className="property-search-field property-search-wide">
+            <SearchSelect label="店頭" value={storeFilter} options={storeOptions} allowCustom={false}
+              placeholder="輸入店名搜尋" onChange={(value) => { closeBrowsingDetail(); setStoreFilter(value); }} />
+          </div>
           <label className="property-search-field">商圈／區域
             <select value={businessAreaFilter} onChange={(e) => setBusinessAreaFilter(e.target.value)}>
               <option value="">全部商圈／區域</option>
