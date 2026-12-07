@@ -158,7 +158,7 @@ export default function PropertySurvey(){
     </div>
     <p role="status" aria-live="polite" className="survey-notice">{notice||'編輯時自動暫存草稿；按預覽或儲存案件後，才會同步到雲端。'}</p>
     <nav className="survey-tabs" aria-label="物調工作區">{[['history','案件記錄'],['edit','物調資料'],['preview','預覽圖']].map(([key,label])=><button key={key} className={tab===key?'active':''} onClick={()=>setTab(key)}>{label}</button>)}</nav>
-    {tab!=='history'&&<SurveyAppearancePanel value={record.appearance} salesData={record.salesData} disabled={busy} onChange={appearance=>change({appearance})}/>}
+    {tab!=='history'&&<SurveyAppearancePanel value={record.appearance} salesData={record.salesData} typography={record.typography} disabled={busy} onChange={appearance=>change({appearance})}/>}
     {tab!=='history'&&<SurveyTypographyPanel record={record} disabled={busy} onChange={typography=>change({typography})}/>}
     {tab==='history'&&<section className="panel survey-history"><div className="survey-history-top"><h3>我的雲端物調</h3><button className="btn ghost" disabled={busy||loading} onClick={refresh}><RefreshCw size={14}/>重新整理</button></div><input aria-label="搜尋物調案件" placeholder="搜尋案名或地址" value={historyFilter} onChange={e=>setHistoryFilter(e.target.value)}/>{loading?<p>讀取案件中…</p>:visibleCases.length?visibleCases.map(c=><article key={c.id}><div><strong>{c.case_name}</strong><p>{c.address||'尚無地址'}{c.price_wan?' · '+c.price_wan+' 萬':''}</p><small>{new Date(c.updatedAt).toLocaleString('zh-TW',{timeZone:'Asia/Taipei'})}</small></div><button className="btn ghost" disabled={busy} onClick={()=>load(c.id)}>載入編輯</button></article>):<p>目前沒有符合的案件。可新增物調，或從本機案件 JSON 匯入。</p>}</section>}
     {tab==='edit'&&<fieldset disabled={busy&&!photoTask} className="survey-edit">

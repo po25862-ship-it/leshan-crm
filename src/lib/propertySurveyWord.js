@@ -1,7 +1,7 @@
 import JSZip from 'jszip';
 import model from './propertySurveyModel';
-import {resolveAppearance} from './propertySurveyAppearance';
-import {FONTS,resolveTypography,sellingPointRuns} from './propertySurveyTypography';
+import {surveyColors} from './propertySurveyAppearance';
+import {resolveTypography,surveyFont,sellingPointRuns} from './propertySurveyTypography';
 const W='http://schemas.openxmlformats.org/wordprocessingml/2006/main',A='http://schemas.openxmlformats.org/drawingml/2006/main',WP='http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing',R='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const nodes=(root,name,ns=W)=>Array.from(root.getElementsByTagNameNS(ns,name));
 const parse=xml=>new DOMParser().parseFromString(xml,'application/xml');
@@ -9,6 +9,12 @@ const xml=node=>new XMLSerializer().serializeToString(node);
 function setSize(run,size){let pr=nodes(run,'rPr')[0];if(!pr){pr=run.ownerDocument.createElementNS(W,'w:rPr');run.prepend(pr);}for(const name of ['sz','szCs']){let el=nodes(pr,name)[0];if(!el){el=run.ownerDocument.createElementNS(W,'w:'+name);pr.append(el);}el.setAttributeNS(W,'w:val',Math.round(size*2));}}
 function getSize(run){return Number(nodes(run,'sz')[0]?.getAttributeNS(W,'val')||30)/2;}
 const width=text=>Array.from(text).reduce((sum,c)=>sum+(c.codePointAt(0)>0x2e80?1:.56),0);
+const FONT_BY_TEMPLATE_TEXT=new Map([
+  ['台灣房屋','titleFont'],['物件銷售資料表','titleFont'],['{{case_name}}','titleFont'],
+  ['售價','priceLabelFont'],
+  ['建物坪數','headingFont'],['物件現況','headingFont'],['生活圈','headingFont'],['介紹分析欄：','headingFont'],
+]);
+const COLOR_BY_FONT_FIELD={titleFont:'titleColor',headingFont:'headingColor',priceLabelFont:'priceLabelColor',priceFont:'priceColor'};
 function runProperties(run){
   let properties=nodes(run,'rPr')[0];
   if(!properties){properties=run.ownerDocument.createElementNS(W,'w:rPr');run.prepend(properties);}
@@ -32,6 +38,15 @@ export async function surveyWord(record){
   const response=await fetch('/survey/sales-sheet-a4.docx');if(!response.ok)throw new Error('Word 範本無法讀取，請稍後再試。');
   const zip=await JSZip.loadAsync(await response.arrayBuffer()),root=parse(await zip.file('word/document.xml').async('string')),v=model.values(record.salesData||{});
   const typography=resolveTypography(record.typography), scale=typography.sizePercent/100;
+  // Label the template runs before replacing the price and case-name placeholders.
+  const fontFields=new WeakMap();
+  for(const paragraph of nodes(root,'p')){
+    const isPrice=paragraph.textContent.includes('{{price_wan}}');
+    for(const run of nodes(paragraph,'r')){
+      const field=isPrice?'priceFont':FONT_BY_TEMPLATE_TEXT.get(run.textContent.replace(/\s+/g,''));
+      if(field)fontFields.set(run,field);
+    }
+  }
   if(scale!==1)for(const run of nodes(root,'r'))if(nodes(run,'t').length)setSize(run,getSize(run)*scale);
   const reps=model.salesReps(record.salesData);
   if(reps.length>1){
@@ -93,17 +108,19 @@ export async function surveyWord(record){
   const embed=nodes(drawing,'blip',A)[0].getAttributeNS(R,'embed'),rel=Array.from(rels.documentElement.children).find(x=>x.getAttribute('Id')===embed);zip.remove('word/'+rel.getAttribute('Target'));
   if(record.floorplanBase64){const match=record.floorplanBase64.match(/^data:image\/(png|jpeg);base64,(.+)$/);if(!match)throw new Error('照片格式不正確。');const ext=match[1]==='jpeg'?'jpg':'png',target='media/property-photo.'+ext;zip.file('word/'+target,match[2],{base64:true});rel.setAttribute('Target',target);const image=await new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>resolve(img);img.onerror=reject;img.src=record.floorplanBase64;});const scale=Math.min(6.5*360000/image.width,4.9*360000/image.height);for(const el of [...nodes(drawing,'extent',WP),...nodes(drawing,'ext',A)]){el.setAttribute('cx',Math.round(image.width*scale));el.setAttribute('cy',Math.round(image.height*scale));}const types=parse(await zip.file('[Content_Types].xml').async('string'));if(!Array.from(types.documentElement.children).some(x=>x.getAttribute('Extension')===ext)){const el=types.createElementNS(types.documentElement.namespaceURI,'Default');el.setAttribute('Extension',ext);el.setAttribute('ContentType','image/'+match[1]);types.documentElement.append(el);}zip.file('[Content_Types].xml',xml(types));}
   else{const parent=drawing.parentNode;drawing.remove();const label=root.createElementNS(W,'w:t');label.textContent='（未提供照片）';parent.append(label);rel.remove();}
-  const colors=resolveAppearance(record.appearance),hex=key=>colors[key].slice(1).toUpperCase();
+  const colors=surveyColors(record.appearance),hex=key=>colors[key].slice(1).toUpperCase();
   for(const color of nodes(root,'color')){
     const original=(color.getAttributeNS(W,'val')||'').toUpperCase();
-    color.setAttributeNS(W,'w:val',hex(original==='23766C'?'headingColor':['BD512E','C64F2C'].includes(original)?'accentColor':'textColor'));
+    const key=original==='23766C'?'headingColor':['BD512E','C64F2C'].includes(original)?'accentColor':'textColor';
+    color.setAttributeNS(W,'w:val',hex(key));
     for(const attr of ['themeColor','themeTint','themeShade'])color.removeAttributeNS(W,attr);
   }
-  const family=FONTS[typography.font].word;
   for(const run of nodes(root,'r')){
     if(!nodes(run,'t').length)continue;
-    let pr=nodes(run,'rPr')[0];if(!pr){pr=root.createElementNS(W,'w:rPr');run.prepend(pr);}
-    if(!nodes(pr,'color').length){const color=root.createElementNS(W,'w:color');color.setAttributeNS(W,'w:val',hex('textColor'));pr.append(color);}
+    const field=fontFields.get(run);
+    const color=runProperty(run,'color');
+    if(field||!color.hasAttributeNS(W,'val'))color.setAttributeNS(W,'w:val',hex(COLOR_BY_FONT_FIELD[field]||'textColor'));
+    const family=surveyFont(typography,field).word;
     if(family){
       const font=runProperty(run,'rFonts');
       for(const attr of ['asciiTheme','hAnsiTheme','eastAsiaTheme','cstheme','csTheme'])font.removeAttributeNS(W,attr);

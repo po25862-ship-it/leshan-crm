@@ -2,11 +2,17 @@
 @font-face{font-family:"物調黑體";src:url("../assets/survey/noto-sans-tc.woff2") format("woff2");font-weight:400 700;font-display:swap}
 @font-face{font-family:"物調宋體";src:url("../assets/survey/noto-serif-tc.woff2") format("woff2");font-weight:400 700;font-display:swap}
 @font-face{font-family:"物調圓體";src:url("../assets/survey/huninn.woff2") format("woff2");font-weight:400;font-display:swap}
+@font-face{font-family:"物調饅頭黑體";src:url("../assets/survey/mantou-sans.woff") format("woff");font-weight:400;font-display:swap}
+@font-face{font-family:"物調貓啃什錦黑";src:url("../assets/survey/maoken-assorted-tc.woff") format("woff");font-weight:400;font-display:swap}
+@font-face{font-family:"物調源石黑體";src:url("../assets/survey/genseki-tw.woff") format("woff");font-weight:400;font-display:swap}
+@font-face{font-family:"物調獅尾加糖宋體";src:url("../assets/survey/swei-sugar-tc.woff2") format("woff2");font-weight:400;font-display:swap}
 .survey-type-settings{border:0;padding:18px 0 0;margin:0;min-width:0;display:grid;gap:14px}
 .survey-tool .survey-check{display:flex;align-items:center;gap:8px;font-size:14px;min-height:36px;cursor:pointer}
 .survey-tool .survey-check input{width:16px;height:16px;margin:0;padding:0;accent-color:#23766c}
 .survey-type-sample{padding:14px 16px;border:1px solid var(--border);border-radius:8px;background:#fff;overflow-wrap:anywhere}
 .survey-type-sample>strong{font-size:1.2em}
+.survey-type-price{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px;margin:6px 0 10px}
+.survey-type-price strong{font-size:1.65em}
 .survey-type-sample ol{margin:8px 0 0;padding-inline-start:1.7em}
 .survey-selling-points{margin-top:16px}
 .survey-emphasis-options{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}

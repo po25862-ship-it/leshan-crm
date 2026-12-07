@@ -17,7 +17,7 @@ function database(){
 const draft=name=>({salesData:{case_name:name,sale_floor:3,total_floors:6,basement_floors:0},sellingPointsText:'1. 鄰近公園',rawText:'原始文字'});
 test('survey typography and valid emphasis survive a save and old cases keep the original font',async()=>{
  const service=createSurveyService(database());
- const typography={font:'serif',sizePercent:110,lineSpacing:1.4,bold:false};
+ const typography={font:'maoken',titleFont:'genseki',headingFont:'sugar',priceLabelFont:'serif',priceFont:'mantou',sizePercent:110,lineSpacing:1.4,bold:false};
  const input={...draft('物調排版'),typography,sellingPointEmphasis:['公園','不存在','公園']};
  const saved=await service.save('A',input),loaded=await service.get('A',saved.id);
  assert.deepEqual(loaded.typography,typography);
@@ -87,9 +87,10 @@ test('community defaults API stores only account-scoped community fields and sup
  assert.deepEqual(await service.getCommunityDefaults('B'),[]);
 });
 test('appearance survives private cloud save/reload and malformed colors cannot be persisted',async()=>{
- const db=database(),service=createSurveyService(db),appearance={textColor:'#112233',headingColor:'#224466',accentColor:'#993311',panelColor:'#EEEECC',borderColor:'#887766',ownerUid:'B'};
+ const db=database(),service=createSurveyService(db),appearance={textColor:'#112233',titleColor:'#102030',headingColor:'#224466',priceLabelColor:'#D46729',priceColor:'#AD1E15',accentColor:'#993311',panelColor:'#EEEECC',borderColor:'#887766',ownerUid:'B'};
  const saved=await service.save('A',{...draft('自訂配色'),appearance}),loaded=await service.get('A',saved.id);
  assert.equal(loaded.appearance.panelColor,'#eeeecc');assert.equal(loaded.appearance.ownerUid,undefined);assert.equal(loaded.appearance.textColor,'#112233');
+ assert.equal(loaded.appearance.titleColor,'#102030');assert.equal(loaded.appearance.priceLabelColor,'#d46729');assert.equal(loaded.appearance.priceColor,'#ad1e15');
  await assert.rejects(service.get('B',saved.id),e=>e.statusCode===404);
  assert.deepEqual(model.normalizeDraft(draft('舊格式')).appearance,{...DEFAULT_APPEARANCE});
  const before=JSON.stringify([...db.rows]);
