@@ -12,7 +12,7 @@ function database(){
   const get=async()=>({docs:[...rows].filter(([k])=>k.startsWith(path+'/')&&k.slice(path.length+1).split('/').length===1).map(([k,v])=>({id:k.split('/').pop(),data:()=>v}))});
   return {doc:id=>ref(path+'/'+id),get,orderBy:()=>({limit:()=>({get})})};
  };
- return {rows,collection,runTransaction:async fn=>fn({get:r=>r.get(),set:(r,v)=>rows.set(r.path,v)})};
+ return {rows,collection,runTransaction:async fn=>fn({get:r=>r.get(),set:(r,v)=>rows.set(r.path,v),update:(r,v)=>rows.set(r.path,{...rows.get(r.path),...v})})};
 }
 const draft=name=>({salesData:{case_name:name,sale_floor:3,total_floors:6,basement_floors:0},sellingPointsText:'1. 鄰近公園',rawText:'原始文字'});
 test('survey typography and valid emphasis survive a save and old cases keep the original font',async()=>{
@@ -189,4 +189,61 @@ test('defaults API derives ownership only from authentication and list responses
  const saved=await call({method:'POST',body:{action:'sales-defaults',uid:'other',salesData:{sales_rep_count:'2',sales_rep:'自己的甲',sales_rep_2:'自己的乙'}}});assert.equal(saved.code,200);
  const listed=await call({method:'GET',query:{}});assert.equal(listed.value.salesDefaults.sales_rep_2,'自己的乙');assert.deepEqual(listed.value.cases,[]);
  assert.equal(await createSurveyService(db).getSalesDefaults('other'),null);
+});
+
+const {surveyTarget}=require('../src/lib/propertySurveyTarget');
+const {attachSurvey}=require('../api/_lib/property-survey-attachment');
+const {validatePropertySheetUrl}=require('../api/_lib/property-sheet-url');
+const listing={id:'p1',listingNo:'DE02510000',address:'桃園市龜山區樂善二路１９３號',floor:'11/28'};
+const linked={crmPropertyId:'p1',salesData:{case_name:'測試',address:'桃園市龜山區樂善二路193號十一樓',contract_no:'de02510000',sale_floor:'11'},notes:'private',rawText:'private'};
+test('CRM links, contract numbers and full unit addresses must identify one property without conflicting details',()=>{
+ const other={...listing,id:'p2',listingNo:'DD02510000'};
+ const byAddress={salesData:{address:linked.salesData.address}};
+ assert.equal(surveyTarget(linked,[listing,other]).property,listing);
+ assert.equal(surveyTarget({salesData:linked.salesData},[listing,other]).property,listing);
+ assert.equal(surveyTarget(byAddress,[listing]).property,listing);
+ assert.equal(surveyTarget(byAddress,[listing,other]).property,undefined);
+ assert.equal(surveyTarget({salesData:{address:listing.address}},[listing]).property,undefined);
+ assert.equal(surveyTarget({salesData:{case_name:'測試'}},[listing]).property,undefined);
+ assert.equal(surveyTarget({...linked,crmPropertyId:'p2'},[listing,other]).property,undefined);
+ assert.equal(surveyTarget({...linked,salesData:{...linked.salesData,sale_floor:'12'}},[listing]).property,undefined);
+ assert.equal(surveyTarget(linked,[{...listing,floor:'12/28'}]).property,undefined);
+ assert.equal(surveyTarget({salesData:linked.salesData},[listing,{...listing,id:'p3'}]).property,undefined);
+});
+test('publishing targets the saved revision and preserves originals and other colleagues’ sheets',async()=>{
+ const db=database(),service=createSurveyService(db),files=new Map();
+ const bucket=()=>({file:name=>({save:async bytes=>files.set(name,bytes),delete:async()=>files.delete(name)})});
+ const original={name:'original.pdf',url:'manual'};
+ const prop='properties/p1',sheets=()=>db.rows.get(prop).sheetFiles;
+ db.rows.set(prop,{...listing,sheetFiles:[original]});
+ const one=await service.save('A',linked);
+ const image='data:image/jpeg;base64,'+Buffer.from([255,216,255,224,1,255,217]).toString('base64');
+ const send=(user,ref,extra={})=>attachSurvey(db,user,{...ref,image,propertyId:'p1',...extra},bucket);
+ await assert.rejects(send('B',one),{statusCode:409});
+ await assert.rejects(send('A',one,{image:'data:text/html;base64,SQ=='}),{statusCode:400});
+ await assert.rejects(send('A',one,{propertyId:'bad/id'}),{statusCode:400});
+ assert.equal(files.size,0);
+ const first=await send('A',one);
+ const url=first.sheetFiles[0].url;
+ assert.equal(validatePropertySheetUrl(url),url);
+ assert.equal(JSON.stringify(sheets()).includes('private'),false);
+ assert.deepEqual(await send('A',one),first);
+ assert.equal(files.size,1);
+ assert.equal((await service.list('A'))[0].attached,true);
+ const colleague=await service.save('B',linked);
+ await send('B',colleague);
+ const second=await service.save('A',{...linked,...one});
+ assert.equal((await service.list('A'))[0].attached,false);
+ await assert.rejects(send('A',one),{statusCode:409});
+ await send('A',second);
+ assert.equal(sheets().length,3);
+ assert.equal(sheets()[2],original);
+ assert.notEqual(sheets()[0].surveyKey,sheets()[1].surveyKey);
+ assert.equal(sheets()[0].surveyRevision,2);
+ assert.equal(sheets().some(f=>f.url===url),false);
+ assert.equal(files.size,2);
+ assert.equal((await service.get('A',one.id)).crmPropertyId,'p1');
+ const three=await service.save('A',{...linked,...second});
+ await assert.rejects(attachSurvey(db,'A',{...three,image,propertyId:'p1'},()=>({file:()=>({save:async()=>{throw Error('offline');}})})),/offline/);
+ assert.equal(sheets()[0].surveyRevision,2);
 });

@@ -11,8 +11,10 @@ function chineseNumber(value) {
   return String(sum + current);
 }
 
-export function normalizeCaseAddress(value) {
+function normalizeCaseAddress(value) {
   return String(value || '').normalize('NFKC').replace(/臺/g, '台').replace(/[\s，,。．.]/g, '')
     .replace(/([零〇一二兩三四五六七八九十百]+)(?=[段巷弄號樓層鄰])/g, chineseNumber)
     .replace(/([市縣][^市縣路街]{1,6}[區鄉鎮市])([^路街道段巷弄號]{1,12}[里村])?(?:[\d]+鄰)?/, '$1');
 }
+
+module.exports = { normalizeCaseAddress };

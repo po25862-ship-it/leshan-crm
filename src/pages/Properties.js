@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import { Link, useSearchParams } from "react-router-dom";
 import { withoutPropertyAudit } from "../lib/propertyAudit";
 import * as XLSX from "xlsx";
-import { writeBatch, doc, collection, addDoc, serverTimestamp, arrayUnion } from "firebase/firestore";
+import { writeBatch, doc, collection, addDoc, serverTimestamp, arrayUnion, arrayRemove, updateDoc } from "firebase/firestore";
 import { ref, uploadBytes, getDownloadURL, deleteObject } from "firebase/storage";
 import { db, storage } from "../firebase";
 import { useCollection } from "../hooks/useCollection";
@@ -443,6 +443,7 @@ export default function Properties() {
         setViewMode(found.status || "active");
         setKeyword(found.listingNo || found.title || "");
         openEdit(found);
+        if (searchParams.get("tab") === "files") setDetailTab("files");
         setDetailRowPosition(0);
         setFocusDeepLink(true);
         setSearchParams({}, { replace: true });
@@ -506,6 +507,8 @@ export default function Properties() {
         originalTotalPrice !== null &&
         originalTotalPrice !== "";
       const updates = { ...formToSave };
+      // Attachments are written independently, possibly from another device.
+      delete updates.sheetFiles;
       if (priceChanged) {
         updates.lastPriceChange = {
           oldPrice: originalTotalPrice,
@@ -734,7 +737,8 @@ export default function Properties() {
       // 檔案本體刪不掉也不擋
     }
     const nextFiles = (form.sheetFiles || []).filter((_, i) => i !== idx);
-    await update(editingId, { sheetFiles: nextFiles });
+    await updateDoc(doc(db, "properties", editingId), { sheetFiles: arrayRemove(fileToRemove) });
+    updateReadCache("collection::properties", items => items.map(item => item.id === editingId ? { ...item, sheetFiles: (item.sheetFiles || []).filter(file => file.url !== fileToRemove.url) } : item));
     setForm((f) => ({ ...f, sheetFiles: nextFiles }));
   };
 

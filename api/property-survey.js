@@ -1,6 +1,7 @@
 const {ensureFirebaseAdmin,requireFirebaseUser}=require('./_lib/market-auth');
 const {createSurveyService,fail,OWNER_UID}=require('./_lib/property-survey-service');
 const model=require('../src/lib/propertySurveyModel');
+const {attachSurvey}=require('./_lib/property-survey-attachment');
 const rate=new Map();
 function initialCases(){try{return require('./_data/property-survey-initial.private.json');}catch(error){if(error.code==='MODULE_NOT_FOUND')return [];throw error;}}
 async function generate(user,body,fetcher=fetch){
@@ -39,6 +40,7 @@ function handlerFactory({authenticate=requireFirebaseUser,admin=ensureFirebaseAd
       return res.status(200).json({cases,salesDefaults,communityDefaults,communityMaster,canManageCommunityMaster:user.uid===OWNER_UID});
     }
     const body=req.body||{};
+    if(body.action==='attach')return res.status(200).json({ok:true,...await attachSurvey(firestore,user.uid,body)});
     if(body.action==='save')return res.status(200).json({ok:true,...await service.save(user.uid,body.record||{})});
     if(body.action==='community-default')return res.status(200).json({ok:true,communityDefaults:await service.saveCommunityDefault(user.uid,body.preset)});
     if(body.action==='community-master')return res.status(200).json({ok:true,entry:await service.saveCommunityMaster(user.uid,body.entry)});

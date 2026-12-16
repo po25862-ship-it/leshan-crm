@@ -403,3 +403,60 @@ test('fresh cases update cached defaults from the account while keeping newly ty
  await act(async()=>finish({ok:true,json:async()=>({cases:[],salesDefaults:{sales_rep:'帳號最新名單',sales_rep_count:'1',sales_rep_phone:'最新電話'}})}));
  expect(container.querySelector('#survey-sales_rep').value).toBe('帳號最新名單');expect(container.querySelector('#survey-sales_rep_phone').value).toBe('最新電話');expect(container.querySelector('#survey-case_name').value).toBe('我剛輸入的案名');
 });
+
+test('saving a private draft does not attach, preview attaches one JPG and can retry without re-saving',async()=>{
+  const api=global.fetch,uploads=[];
+  global.fetch=jest.fn(async(url,opts)=>{
+    const body=opts.body&&JSON.parse(opts.body);
+    if(body?.action!=='attach')return api(url,opts);
+    uploads.push(body);
+    return uploads.length===1?{ok:false,json:async()=>({error:'上傳失敗'})}:{ok:true,json:async()=>({sheetFiles:[{url:'stored'}]})};
+  });
+  const jpg='data:image/jpeg;base64,jpg';
+  renderSurveyCanvas.mockResolvedValue({toDataURL:kind=>kind==='image/jpeg'?jpg:'data:image/png;base64,png'});
+  await act(async()=>root.render(<PropertySurvey/>));
+  search('CRM');choose('CRM 兩房');act(()=>button('帶入物件').click());
+  await act(async()=>button('儲存案件').click());
+  expect(uploads).toHaveLength(0);
+  await act(async()=>button('產生／更新預覽').click());
+  expect(uploads).toEqual([{action:'attach',id:'a'.repeat(32),revision:1,propertyId:'crm-1',image:jpg}]);
+  expect(container.textContent).toContain('尚未放回物件');
+  await act(async()=>button('重試回存').click());
+  expect(uploads[1]).toEqual(uploads[0]);
+  expect(container.querySelector('a[href*="tab=files"]').getAttribute('href')).toBe('#/properties?open=crm-1&tab=files');
+  await act(async()=>button('下載 PDF').click());
+  expect(uploads).toHaveLength(2);
+  expect(renderSurveyCanvas).toHaveBeenCalledTimes(1);
+});
+test('only checked historical versions are rendered and attached, without replacing the active form',async()=>{
+  mockCases=[{id:'old',revision:3,case_name:'舊案'},{id:'skip',revision:2,case_name:'草稿'}];
+  mockLoadedCase={...mockCases[0],salesData:{case_name:'舊案',contract_no:'DE02601414'}};
+  const api=global.fetch,uploads=[];
+  global.fetch=jest.fn(async(url,opts)=>{
+    const body=opts.body&&JSON.parse(opts.body);
+    if(body?.action!=='attach')return api(url,opts);
+    uploads.push(body);
+    return {ok:true,json:async()=>({sheetFiles:[{url:'stored'}]})};
+  });
+  window.confirm=jest.fn(()=>true);
+  await act(async()=>root.render(<PropertySurvey/>));
+  edit('survey-case_name','正在編輯');
+  act(()=>button('案件記錄').click());
+  act(()=>container.querySelector('[aria-label="補回 舊案"]').click());
+  await act(async()=>button('補回物件（1）').click());
+  expect(uploads.map(x=>x.id)).toEqual(['old']);
+  expect(container.textContent).toContain('已放回 1 份');
+  act(()=>button('物調資料').click());
+  expect(container.querySelector('#survey-case_name').value).toBe('正在編輯');
+});
+test('link-only keeps the completed sheet and fills its missing contract number',async()=>{
+  await act(async()=>root.render(<PropertySurvey/>));
+  edit('survey-case_name','已完成的案名');
+  search('CRM');choose('CRM 兩房');
+  window.confirm=jest.fn(()=>true);
+  act(()=>button('只連結物件').click());
+  expect(container.querySelector('#survey-case_name').value).toBe('已完成的案名');
+  expect(container.querySelector('#survey-contract_no').value).toBe('DE02601414');
+  await act(async()=>button('儲存案件').click());
+  expect(JSON.parse(calls.find(c=>c.options.method==='POST').options.body).record.crmPropertyId).toBe('crm-1');
+});

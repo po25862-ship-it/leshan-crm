@@ -89,6 +89,7 @@ function normalizeDraft(input={}) {
   if(floorplanBase64.length>560000)throw new Error('照片過大，請重新選取讓系統縮小照片。');
   const result={salesData,rawText,sellingPointsText,notes,floorplanBase64,appearance:normalizeAppearance(input.appearance),
     typography:resolveTypography(input.typography),sellingPointEmphasis:normalizeEmphasis(input.sellingPointEmphasis,points)};
+  if(typeof input.crmPropertyId==='string'&&/^[a-zA-Z0-9_-]{1,160}$/.test(input.crmPropertyId))result.crmPropertyId=input.crmPropertyId;
   if(salesData.community_name && input.communityAppliedValues && typeof input.communityAppliedValues === 'object'){
     result.communityAppliedValues=Object.fromEntries(COMMUNITY_FIELDS.flatMap(([key])=>salesData[key]&&salesData[key]===input.communityAppliedValues[key]?[[key,salesData[key]]]:[]));
   }

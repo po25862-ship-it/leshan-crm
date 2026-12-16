@@ -16,10 +16,11 @@ function createSurveyService(db,{now=()=>Date.now()}={}){
       if(old&&(body.revision??null)!==old.revision)throw fail(409,'這個案件已存在或剛在其他裝置更新，請先從案件記錄載入最新資料。');
       if(!old&&body.revision)throw fail(409,'案件已不存在，請重新載入。');
       const time=now(),record={...draft,ownerUid:uid,revision:(old?.revision||0)+1,createdAt:old?.createdAt||time,updatedAt:time};
+      if(old?.attachment)record.attachment=old.attachment;
       tx.set(target,record);return {id,revision:record.revision,updatedAt:time};
     });
   }
-  async function list(uid){const result=await cases(uid).orderBy('updatedAt','desc').limit(200).get();return result.docs.map(s=>{const d=s.data();return {id:s.id,case_name:d.salesData.case_name,address:d.salesData.address,price_wan:d.salesData.price_wan,updatedAt:d.updatedAt,revision:d.revision};});}
+  async function list(uid){const result=await cases(uid).orderBy('updatedAt','desc').limit(200).get();return result.docs.map(s=>{const d=s.data();return {id:s.id,case_name:d.salesData.case_name,address:d.salesData.address,price_wan:d.salesData.price_wan,attached:d.attachment?.revision===d.revision,updatedAt:d.updatedAt,revision:d.revision};});}
   async function get(uid,id){const snapshot=await ref(uid,id).get();if(!snapshot.exists)throw fail(404,'找不到這筆物調。');return {id:snapshot.id,...snapshot.data()};}
   const defaultsRef=uid=>db.collection('propertySurveys').doc(uid).collection('meta').doc('sales-reps-v1');
   async function getSalesDefaults(uid){const snapshot=await defaultsRef(uid).get();return snapshot.exists?model.salesRepDefaults(snapshot.data().salesData):null;}
