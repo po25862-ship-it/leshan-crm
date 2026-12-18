@@ -33,6 +33,8 @@ function gesture(cancel=false){
   handle.setPointerCapture=jest.fn();handle.hasPointerCapture=()=>true;handle.releasePointerCapture=jest.fn();
   act(()=>Simulate.pointerDown(handle,{button:0,pointerId:7,clientY:30}));
   act(()=>Simulate.pointerMove(handle,{pointerId:7,clientY:180,preventDefault:jest.fn()}));
+  expect(button('移除 文化兩房').disabled).toBe(true);
+  act(()=>button('移除 文化兩房').click());
   expect(onChange).not.toHaveBeenCalled();
   expect(titles()).toEqual(['長庚三房','林口公寓','文化兩房']);
   act(()=>Simulate[cancel?'pointerCancel':'pointerUp'](handle,{pointerId:7}));
@@ -49,4 +51,17 @@ test('generation locks reordering until the PDF is ready',()=>{
   expect([...container.querySelectorAll('button')].every(el=>el.disabled)).toBe(true);
   expect(container.textContent).toContain('正在製作資料表');
   act(()=>root.render(<Harness/>));expect(button('下移 文化兩房').disabled).toBe(false);
+});
+test('removing a reordered selection preserves the remaining order and supports the last item',()=>{
+  act(()=>button('上移 長庚三房').click());
+  act(()=>button('移除 文化兩房').click());
+  expect(onChange).toHaveBeenLastCalledWith(['b','c']);
+  expect(titles()).toEqual(['長庚三房','林口公寓']);
+  expect([...container.querySelectorAll('.property-order-number')].map(node=>node.textContent)).toEqual(['1','2']);
+  expect(container.querySelector('[role="status"]').textContent).toContain('移除「文化兩房」');
+  act(()=>button('移除 長庚三房').click());
+  expect(titles()).toEqual(['林口公寓']);
+  expect(button('上移 林口公寓')).toBeNull();
+  act(()=>button('移除 林口公寓').click());
+  expect(onChange).toHaveBeenLastCalledWith([]);
 });

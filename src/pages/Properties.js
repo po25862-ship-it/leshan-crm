@@ -1384,7 +1384,7 @@ export default function Properties() {
         </div>
       )}
 
-      {selectedProperties.length > 1 && <PropertySelectionOrder properties={selectedProperties} onChange={ids => setSelectedIds(new Set(ids))} disabled={viewingPdfBusy} show={showViewingPdf || showShare} />}
+      {selectedProperties.length > 0 && <PropertySelectionOrder properties={selectedProperties} onChange={ids => setSelectedIds(new Set(ids))} disabled={viewingPdfBusy} show={showViewingPdf || showShare} />}
 
       {showViewingPdf && selectedProperties.length > 0 && (
         <PropertyViewingPdf
