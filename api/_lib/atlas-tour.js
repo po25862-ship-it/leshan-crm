@@ -30,14 +30,24 @@ async function data(fetcher,path,name){
 const hubs=[['A7 體育大學站',950,1846],['A8 長庚醫院站',-525,-274],['A9 林口站',-1470,-862]];
 const valid=p=>p&&typeof p.n==='string'&&Number.isFinite(p.x)&&Number.isFinite(p.y);
 async function readAtlas(fetcher=fetch){
-  const [geo,region,shops]=await Promise.all([data(fetcher,'geo.js','A'),data(fetcher,'linkou-data.js','regionData'),data(fetcher,'shops.js','SHOPS').catch(()=>[])]);
+  const [geo,region,shops,art]=await Promise.all([data(fetcher,'geo.js','A'),data(fetcher,'linkou-data.js','regionData'),data(fetcher,'shops.js','SHOPS').catch(()=>[]),data(fetcher,'scene-data.js','streetArt').catch(()=>null)]);
   if(!geo.pts?.length||!region.paths?.primary||!region.labels?.length)throw Error('atlas format');
   const points=geo.pts.filter(valid);
   const poi=[...hubs.map(([n,x,y])=>[n,x,y,'捷運']),...points.filter(p=>p.k!=='捷運').map(p=>[p.n,p.x,p.y,p.k]),
     ...shops.filter(valid).map(p=>[p.n,p.x,p.y,p.k||'購物']),...region.places.map(([name,x,y,k])=>[name,x,y,k])];
   // The regional label layer omits the inset around A7.
   const local=(geo.street||[]).filter(([name])=>geo.major?.slice(0,18).includes(name));
-  return {points,poi,paths:region.paths,labels:[...local,...region.labels],bounds:region.bounds};
+  // A7 has a separate named street network. Keep each polyline intact at intersections.
+  const paths={...region.paths,community:points.filter(p=>p.k==='社區'&&p.poly?.length).map(p=>p.poly.flat())};
+  const main=new Set((geo.major||[]).slice(0,12));
+  for(const [name,lines] of Object.entries(geo.roads||{})){
+    const kind=name.includes('高速公路')?'motorway':name==='文化一路'?'primary':main.has(name)?'secondary':'tertiary';
+    paths[kind]=[...(paths[kind]||[]),...lines.map(line=>line.flat())];
+  }
+  // Continuation to A8 and A9 from the atlas v38 plateau layer.
+  const north=[[684,919],[639,896],[608,879],[548,841],[488,798],[441,761],[362,691],[96,412],[42,356],[-141,157],[-188,107],[-282,4],[-459,-200],[-523,-278],[-576,-338],[-607,-381],[-699,-551],[-730,-587],[-756,-610],[-906,-726],[-942,-751],[-1032,-801],[-1061,-815],[-1138,-836],[-1195,-849],[-1217,-853],[-1239,-857],[-1275,-859],[-1381,-859],[-1470,-862],[-1899,-877],[-2046,-889],[-2122,-893]];
+  if(art?.rail?.length)paths.rail=[art.rail.concat(north).flat()];
+  return {points,poi,paths,labels:[...local,...region.labels],bounds:region.bounds};
 }
 function publicName(value){
   const s=String(value||'').trim().normalize('NFKC');

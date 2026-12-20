@@ -1,7 +1,7 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
-import {MapPin,ExternalLink,RefreshCw,Copy,Plus,Minus} from 'lucide-react';
+import {MapPin,ExternalLink,RefreshCw,Copy,Plus,Minus,Download} from 'lucide-react';
 import {ATLAS,TOUR_ROOT,communityLink,geoLink,nearby,frameFor,pinGroups,tourRequest} from '../lib/tourAtlas';
-import {drawTourMap} from '../lib/tourCanvas';
+import {drawTourMap,renderDistrictSheet,perSheet,mapNumber} from '../lib/tourCanvas';
 import './PropertyAtlas.css';
 
 function Overview({map,items,active,onSelect}){
@@ -14,9 +14,13 @@ function Overview({map,items,active,onSelect}){
     observer.observe(host.current);
     return ()=>observer.disconnect();
   },[]);
-  const view=useMemo(()=>pan||frameFor(items,w,h),[pan,items,w,h]);
+  const view=useMemo(()=>pan||frameFor(items,w,h,map.poi),[pan,items,w,h,map.poi]);
   const groups=useMemo(()=>pinGroups(items,view,w,h),[items,view,w,h]);
-  useEffect(()=>{if(typeof Path2D!=='undefined')drawTourMap(canvas.current,map,view,w,h,groups);},[map,view,w,h,groups]);
+  useEffect(()=>{
+    if(typeof Path2D==='undefined')return;
+    const id=requestAnimationFrame(()=>drawTourMap(canvas.current,map,view,w,h,groups,items,active));
+    return ()=>cancelAnimationFrame(id);
+  },[map,view,w,h,groups,items,active]);
   useEffect(()=>{if(pan&&items[active]?.xy){
     const [x,y]=items[active].xy;
     if(Math.abs(x-pan.x)*pan.z>w/2-30||Math.abs(y-pan.y)*pan.z>h/2-30)setPan({...pan,x,y});
@@ -39,14 +43,48 @@ function Overview({map,items,active,onSelect}){
       setPan({x:d.view.x-(e.clientX-d.x)/view.z,y:d.view.y-(e.clientY-d.y)/view.z,z:view.z});
     }} onLostPointerCapture={()=>{drag.current=null;}}/>
     {groups.map(({x,y,ids})=><button type="button" key={ids.join()} className={'ta-pin'+(ids.includes(active)?' picked':'')}
-      aria-label={'選擇物件 '+ids.map(i=>i+1).join('、')} style={{left:x,top:y}}
-      onClick={()=>onSelect(ids[(ids.indexOf(active)+1)%ids.length])}>{ids.length>3?(ids.includes(active)?active+1:ids[0]+1)+' +'+(ids.length-1):ids.map(i=>i+1).join('·')}</button>)}
+      aria-label={'選擇物件 '+ids.map(i=>i+1).join('、')} style={{left:x,top:y}} title={ids.map(i=>items[i].title).join('、')}
+      onClick={()=>onSelect(ids[(ids.indexOf(active)+1)%ids.length])}>{mapNumber(ids,active)}</button>)}
     <div className="ta-zoom"><button type="button" aria-label="放大地圖" onClick={()=>zoom(1.6)}><Plus size={17}/></button><button type="button" aria-label="縮小地圖" onClick={()=>zoom(.625)}><Minus size={17}/></button><button type="button" onClick={()=>setPan(null)}>全覽</button></div>
     <span className="ta-credit">OpenFreeMap · © OpenMapTiles · © OpenStreetMap</span>
   </div>;
 }
 
-function TourView({data}){
+function SheetExport({data,active}){
+  const [url,setUrl]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+  const page=Math.floor(active/perSheet),pages=Math.ceil(data.items.length/perSheet);
+  const alive=useRef(false);
+  useEffect(()=>{alive.current=true;return ()=>{alive.current=false;};},[]);
+  const hasDoor=data.items.slice(page*perSheet,(page+1)*perSheet).some(row=>row.kind==='門牌位置');
+  const link=useRef(null);
+  useEffect(()=>()=>{if(url)URL.revokeObjectURL(url);},[url]);
+  useEffect(()=>{if(url)link.current?.scrollIntoView?.({block:'nearest'});},[url]);
+  async function create(){
+    setError('');setBusy(true);
+    try{
+      const canvas=renderDistrictSheet(data,active,page);
+      const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+      if(!blob)throw Error();
+      if(alive.current)setUrl(URL.createObjectURL(blob));
+    }catch{setError('產生圖片失敗，請更新瀏覽器後重試。');}
+    finally{setBusy(false);}
+  }
+  return <div className="ta-export">
+    <button type="button" disabled={busy} onClick={url?()=>setUrl(''):create}>
+      <Download size={16}/>{busy?'製作中…':url?'收起圖片':'製作區位圖'}
+    </button>
+    {pages>1&&<small>每張最多 {perSheet} 間。點清單切換至其他物件，目前第 {page+1}／{pages} 張。</small>}
+    {hasDoor&&<small>這張圖含門牌點位，傳送前請再次確認。</small>}
+    {error&&<p role="alert">{error}</p>}
+    {url&&<div ref={link} className="ta-poster">
+      <a href={url} download={'帶看區位圖-'+(page+1)+'.png'}>下載 PNG 圖片</a>
+      <span>手機可長按下圖儲存。圖片保留製作當下的價格。</span>
+      <img src={url} alt="帶看物件與生活機能區位圖"/>
+    </div>}
+  </div>;
+}
+
+function TourView({data,internal}){
   const {items,map}=data;
   const [active,select]=useState(()=>Math.max(0,items.findIndex(i=>i.xy)));
   const [focus,setFocus]=useState('');
@@ -64,12 +102,16 @@ function TourView({data}){
   function show(url){setFocus(url);mapBox.current?.scrollIntoView?.({block:'nearest'});}
   return <>
     <div className="ta-nav" ref={mapBox}>
-      <button type="button" aria-pressed={!focus} onClick={()=>setFocus('')}>全部物件</button>
-      <button type="button" aria-pressed={!!focus} onClick={()=>show(item.xy?geoLink(item.xy):communityLink(item))}>生活地圖</button>
+      <button type="button" aria-pressed={!focus} onClick={()=>setFocus('')}>物件區位圖</button>
+      <button type="button" aria-pressed={!!focus} onClick={()=>show(item.xy?geoLink(item.xy):communityLink(item))}>探索周邊</button>
       <a href={link} target="_blank" rel="noreferrer">另開地圖 <ExternalLink size={14}/></a>
     </div>
     {focus?<iframe title="林口台地生活地圖" className="ta-map" referrerPolicy="no-referrer" src={focus} allow="fullscreen"/>:
       <Overview map={map} items={items} active={active} onSelect={choose}/>}
+    {!focus&&<div className="ta-legend">
+      <span>機場捷運</span><span>主要道路</span><span>公園</span><span>學校</span><span>採買</span>
+    </div>}
+    {!internal&&!focus&&items.some(row=>row.xy)&&<SheetExport key={active} data={data} active={active}/>}
     {items.length>1&&<p>點地圖編號或下方物件，可切換附近生活機能。重疊的編號可連點切換。</p>}
     <div className="ta-grid">
       <div ref={list} className="ta-list" aria-label="本次帶看清單">
@@ -135,6 +177,6 @@ export default function PropertyAtlas({properties,user,agid,token,onLink,tourUrl
       {data&&!data.items.some(i=>i.xy)&&<p>所選物件都沒有可核對的點位，請檢查地址或改用下方路段位置圖。</p>}
       {feedback&&<p role="status">{feedback}</p>}
     </div>}
-    {error?<p role="alert">{error}　<a href={ATLAS} target="_blank" rel="noreferrer">開啟生活地圖 ↗</a></p>:!data?<p role="status">正在讀取社區和生活機能…</p>:<TourView data={data}/>}
+    {error?<p role="alert">{error}　<a href={ATLAS} target="_blank" rel="noreferrer">開啟生活地圖 ↗</a></p>:!data?<p role="status">正在讀取社區和生活機能…</p>:<TourView data={data} internal={internal}/>}
   </div>;
 }

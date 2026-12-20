@@ -39,3 +39,13 @@ test('分享預設不傳門牌點位，切換範圍會移除舊連結',async()=>
   expect(onLink).toHaveBeenLastCalledWith('');
   expect(JSON.parse(global.fetch.mock.calls[2][1].body).exact).toBe(true);
 });
+
+test('區位圖是預設頁面，業務內部檢視不直接提供門牌圖片匯出',async()=>{
+  const user={getIdToken:async()=>'auth'};
+  await act(async()=>root.render(<PropertyAtlas properties={[{id:'1'}]} user={user} internal/>));
+  expect(host.querySelector('.ta-nav [aria-pressed=true]').textContent).toBe('物件區位圖');
+  expect(host.querySelector('.ta-export')).toBeNull();
+  await act(async()=>root.render(<PropertyAtlas properties={[{id:'1'}]} user={user}/>));
+  expect(host.querySelector('.ta-export button').textContent).toBe('製作區位圖');
+  expect(host.querySelector('.ta-legend').textContent).toContain('機場捷運');
+});

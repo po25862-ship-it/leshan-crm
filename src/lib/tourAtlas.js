@@ -18,19 +18,30 @@ export function nearby(poi,point){
   }
   return ['捷運','學校','公園','採買','醫療','餐飲'].map(key=>nearest.get(key)).filter(Boolean);
 }
-export function frameFor(items,w,h){
+export function frameFor(items,w,h,poi=[]){
   const pts=items.filter(p=>p.xy).map(p=>p.xy);
   if(!pts.length)return {x:0,y:0,z:.1};
+  // Include a relevant metro station without reducing a local map to a regional view.
+  const anchors=poi.filter(p=>p[3]==='捷運'&&pts.some(([x,y])=>Math.hypot(p[1]-x,p[2]-y)<1300));
   const xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]);
-  const left=Math.min(...xs),right=Math.max(...xs),top=Math.min(...ys),bottom=Math.max(...ys);
-  return {x:(left+right)/2,y:(top+bottom)/2,z:Math.min((w-156)/Math.max(620,right-left),(h-110)/Math.max(500,bottom-top))};
+  let left=Math.min(...xs),right=Math.max(...xs),top=Math.min(...ys),bottom=Math.max(...ys);
+  const scale=Math.min(Math.max(100,w-114)/Math.max(900,right-left),Math.max(120,h-120)/Math.max(880,bottom-top));
+  for(const [,x,y] of anchors){
+    if((Math.max(right,x)-Math.min(left,x))*scale<w*1.25&&(Math.max(bottom,y)-Math.min(top,y))*scale<h*1.25){
+      left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);
+    }
+  }
+  const z=Math.min(scale,Math.max(100,w-114)/Math.max(1,right-left),Math.max(120,h-120)/Math.max(1,bottom-top));
+  const room=anchors.length?Math.min(z,Math.max(80,h-95)/Math.max(1420,bottom-top+395)):z;
+  const lift=anchors.some(p=>p[2]===bottom)?Math.min(135,Math.max(0,(h/2-53)/room-(bottom-top)/2)):0;
+  return {x:(left+right)/2,y:(top+bottom)/2-lift,z:room};
 }
 export function pinGroups(items,view,w,h){
   const groups=[];
   items.forEach((item,i)=>{
     if(!item.xy)return;
     const x=w/2+(item.xy[0]-view.x)*view.z,y=h/2+(item.xy[1]-view.y)*view.z;
-    const close=groups.find(g=>Math.hypot(g.x-x,g.y-y)<38);
+    const close=groups.find(g=>Math.hypot(g.x-x,g.y-y)<36);
     if(close)close.ids.push(i);else groups.push({x,y,ids:[i]});
   });
   return groups;
