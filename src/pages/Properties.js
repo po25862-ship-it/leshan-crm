@@ -18,6 +18,7 @@ import PropertyHistory from "./PropertyHistory";
 import PropertyShare from "./PropertyShare";
 import BuyerRecipientPicker from "./BuyerRecipientPicker";
 import PropertyViewingPdf from "./PropertyViewingPdf";
+import PropertyAtlas from "../components/PropertyAtlas";
 import PropertySelectionOrder from "../components/PropertySelectionOrder";
 import PropertyPdfLibrary from "./PropertyPdfLibrary";
 import { usePropertyPdfLibrary } from "../hooks/usePropertyPdfLibrary";
@@ -316,6 +317,7 @@ export default function Properties() {
   const [importDecisions, setImportDecisions] = useState({});
   const [selectedIds, setSelectedIds] = useState(new Set());
   const [selectionMode, setSelectionMode] = useState(false);
+  const [showAtlas,setShowAtlas]=useState(false);
   const [showShare, setShowShare] = useState(false);
   const [selectedBuyerId, setSelectedBuyerId] = useState("");
   const [showViewingPdf, setShowViewingPdf] = useState(false);
@@ -371,6 +373,7 @@ export default function Properties() {
 
   useEffect(() => {
     if (selectedIds.size === 0) {
+      setShowAtlas(false);
       setSelectedBuyerId("");
       setShowShare(false);
       setShowViewingPdf(false);
@@ -1364,6 +1367,7 @@ export default function Properties() {
         selectedProperties={selectedProperties}
         buyerId={selectedBuyerId}
         onLoad={(savedProperties, savedBuyerId) => {
+          setShowAtlas(false);
           setSelectedIds(new Set(savedProperties.map((property) => property.id)));
           setSelectedBuyerId(savedBuyerId);
           setSelectionMode(true);
@@ -1378,14 +1382,16 @@ export default function Properties() {
         <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 12, background: "var(--accent-soft)", border: "1px solid var(--accent)", borderRadius: 8, padding: "10px 14px", marginBottom: 16 }}>
           <span style={{ fontSize: 13, color: "var(--accent)", fontWeight: 700 }}>已選 {selectedIds.size} 筆物件</span>
           <BuyerRecipientPicker value={selectedBuyerId} onChange={setSelectedBuyerId} />
-          <button className="btn" onClick={() => { setShowShare(true); setShowViewingPdf(false); }}>分享給客人</button>
-          <button className="btn ghost" onClick={() => { setShowViewingPdf((value) => !value); setShowShare(false); }}>合併帶看資料 PDF</button>
+          <button className="btn ghost" aria-pressed={showAtlas} onClick={()=>{setShowAtlas(!showAtlas);setShowShare(false);setShowViewingPdf(false);}}>{showAtlas?'收起地圖':'物件地圖'}</button>
+          <button className="btn" onClick={() => { setShowAtlas(false); setShowShare(true); setShowViewingPdf(false); }}>分享給客人</button>
+          <button className="btn ghost" onClick={() => { setShowAtlas(false); setShowViewingPdf((value) => !value); setShowShare(false); }}>合併帶看資料 PDF</button>
           <button className="btn ghost" onClick={() => { setSelectedIds(new Set()); setSelectedBuyerId(""); setShowShare(false); setShowViewingPdf(false); }}>清除選取</button>
         </div>
       )}
 
       {selectedProperties.length > 0 && <PropertySelectionOrder properties={selectedProperties} onChange={ids => setSelectedIds(new Set(ids))} disabled={viewingPdfBusy} show={showViewingPdf || showShare} />}
 
+      {showAtlas && selectedProperties.length>0 && <PropertyAtlas key={JSON.stringify([...selectedIds])} user={user} agid={agid} properties={selectedProperties} internal/>}
       {showViewingPdf && selectedProperties.length > 0 && (
         <PropertyViewingPdf
           key={`${Array.from(selectedIds).join("|")}:${pdfLoadVersion}`}

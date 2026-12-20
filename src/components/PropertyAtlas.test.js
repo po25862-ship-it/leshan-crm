@@ -1,0 +1,41 @@
+import React,{act} from 'react';
+import {createRoot} from 'react-dom/client';
+import PropertyAtlas from './PropertyAtlas';
+import {nearby,TOUR_ROOT} from '../lib/tourAtlas';
+global.IS_REACT_ACT_ENVIRONMENT=true;
+const token='A'.repeat(24);
+const data={items:[{title:'第一間',community:'測試社區',communityId:30,xy:[10,10]},{title:'第二間',xy:[10,10]},{title:'第三間',xy:[660,600]}],map:{poi:[['加盟國小房仲店',12,10,'服務'],['公車 國小',10,14,'交通'],['樂善國小',10,170,'地標'],['全聯',660,590,'購物']]}};
+const prev=global.fetch;
+let host,root;
+beforeEach(()=>{
+  host=document.createElement('div');document.body.appendChild(host);root=createRoot(host);
+  global.fetch=jest.fn(async url=>({ok:true,json:async()=>url.endsWith('=tour')?{token}:data}));
+});
+afterEach(()=>{act(()=>root.unmount());host.remove();global.fetch=prev;});
+test('同點可輪選。客人免登入，切換物件更新附近地點，不建立新連結',async()=>{
+  await act(async()=>root.render(<PropertyAtlas token={token}/>));
+  expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining('token='+token),expect.objectContaining({method:'GET',headers:{}}));
+  expect(host.querySelectorAll('.ta-pin')).toHaveLength(2);
+  expect(host.querySelector('.ta-share')).toBeNull();
+  expect(nearby(data.map.poi,[10,10])[0]).toMatchObject({name:'樂善國小',d:160});
+  act(()=>host.querySelector('.ta-pin').click());
+  expect(host.querySelector('.ta-life h4').textContent).toContain('第二間');
+  act(()=>host.querySelectorAll('.ta-list button')[2].click());
+  expect(host.querySelector('.ta-places').textContent).toContain('10 公尺');
+  act(()=>host.querySelector('.ta-places button').click());
+  expect(host.querySelector('iframe').src).toContain('#pin-');
+  expect(global.fetch).toHaveBeenCalledTimes(1);
+});
+test('分享預設不傳門牌點位，切換範圍會移除舊連結',async()=>{
+  const onLink=jest.fn(),user={getIdToken:async()=>'auth'};
+  await act(async()=>root.render(<PropertyAtlas properties={[{id:'1'},{id:'2'}]} onLink={onLink} user={user}/>));
+  expect(global.fetch).toHaveBeenCalledTimes(1);
+  await act(async()=>host.querySelector('.ta-primary').click());
+  expect(onLink).toHaveBeenCalledWith(TOUR_ROOT+token);
+  const req=global.fetch.mock.calls[1][1];
+  expect(req.headers.Authorization).toBe('Bearer auth');
+  expect(JSON.parse(req.body)).toEqual({ids:['1','2'],exact:false});
+  await act(async()=>host.querySelector('input').click());
+  expect(onLink).toHaveBeenLastCalledWith('');
+  expect(JSON.parse(global.fetch.mock.calls[2][1].body).exact).toBe(true);
+});

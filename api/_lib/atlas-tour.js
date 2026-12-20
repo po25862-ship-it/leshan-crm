@@ -1,0 +1,101 @@
+const { randomBytes } = require('node:crypto');
+const { matchProperty } = require('./atlas-address');
+const { officialPropertyUrl,publicPropertyAddress } = require('./public-property-map');
+const { normalizeCaseAddress }=require('../../src/lib/taiwanAddress');
+const doors=require('../_data/atlas-doors.json');
+const atlas='https://a7-guishan-atlas.po25862.chatgpt.site/';
+const expireAfter=30*86400000;
+const fail=(statusCode,message)=>Object.assign(new Error(message),{statusCode});
+const streets=new Map();
+for(const [key,[x,y]] of Object.entries(doors)){
+  const road=key.match(/^[GL].+?(?:大道|路|街)(?:\d+段)?/)?.[0];
+  if(!road)continue;
+  const row=streets.get(road)||[0,0,0];
+  row[0]+=x;row[1]+=y;row[2]++;streets.set(road,row);
+}
+function roadPoint(address){
+  const road=normalizeCaseAddress(address).replace(/^\d{3,6}/,'').replace(/^(?:桃園市)?龜山區/,'G').replace(/^(?:新北市)?林口區/,'L').match(/^[GL].+?(?:大道|路|街)(?:\d+段)?/)?.[0];
+  const r=streets.get(road);
+  return r&&r[2]>=5?[Math.round(r[0]/r[2]),Math.round(r[1]/r[2])]:null;
+}
+// Read only the public map's fixed data files. Never evaluate remotely supplied code.
+async function data(fetcher,path,name){
+  const r=await fetcher(atlas+path,{redirect:'error',cache:'no-store',signal:AbortSignal.timeout(9000)});
+  if(!r.ok)throw Error('atlas unavailable');
+  const text=(await r.text()).trim();
+  const offset=text.indexOf('=');
+  if(text.length>3400000||!text.slice(0,offset).trim().endsWith('const '+name))throw Error('atlas format');
+  return JSON.parse(text.slice(offset+1).replace(/;$/,''));
+}
+const hubs=[['A7 體育大學站',950,1846],['A8 長庚醫院站',-525,-274],['A9 林口站',-1470,-862]];
+const valid=p=>p&&typeof p.n==='string'&&Number.isFinite(p.x)&&Number.isFinite(p.y);
+async function readAtlas(fetcher=fetch){
+  const [geo,region,shops]=await Promise.all([data(fetcher,'geo.js','A'),data(fetcher,'linkou-data.js','regionData'),data(fetcher,'shops.js','SHOPS').catch(()=>[])]);
+  if(!geo.pts?.length||!region.paths?.primary||!region.labels?.length)throw Error('atlas format');
+  const points=geo.pts.filter(valid);
+  const poi=[...hubs.map(([n,x,y])=>[n,x,y,'捷運']),...points.filter(p=>p.k!=='捷運').map(p=>[p.n,p.x,p.y,p.k]),
+    ...shops.filter(valid).map(p=>[p.n,p.x,p.y,p.k||'購物']),...region.places.map(([name,x,y,k])=>[name,x,y,k])];
+  // The regional label layer omits the inset around A7.
+  const local=(geo.street||[]).filter(([name])=>geo.major?.slice(0,18).includes(name));
+  return {points,poi,paths:region.paths,labels:[...local,...region.labels],bounds:region.bounds};
+}
+function publicName(value){
+  const s=String(value||'').trim().normalize('NFKC');
+  return /[號樓層室巷弄@]|\d{7}|0\d[-\d ]{7,}/.test(s)?'':s.slice(0,48);
+}
+function listing(p,points,exact,agid,bounds=[-11950,-10800,8400,6750]){
+  if(!p||(p.status||'active')!=='active')return {title:'已停止銷售',unavailable:true};
+  const {door,community,conflict}=matchProperty(p,points,doors);
+  const street=publicPropertyAddress(p);
+  const center=community?[community.x,community.y]:null;
+  const precise=exact&&door;
+  const xy=precise||center||roadPoint(p.address);
+  const inside=xy&&xy[0]>=bounds[0]&&xy[0]<=bounds[2]&&xy[1]>=bounds[1]&&xy[1]<=bounds[3];
+  const official=p.websitePublished===true&&officialPropertyUrl(p.websiteUrl);
+  return {title:publicName(p.title)||community?.n||'帶看物件',price:Number(String(p.totalPrice||'').replace(/,/g,''))||null,
+    road:street,community:community?.n||'',communityId:community?.i??null,
+    xy:inside?xy:null,kind:inside?(precise?'門牌位置':center?'社區位置':'路段示意'):'位置待確認',
+    conflict,link:official?official+(agid?'?agid='+agid:''):''};
+}
+function createAtlasHandler({getAdmin,authenticate,fetcher=fetch,now=Date.now}){
+  return async function handle(req,res){
+    res.setHeader('Cache-Control','private, no-store');
+    res.setHeader('X-Content-Type-Options','nosniff');
+    try{
+      const view=req.query.view;
+      const send=body=>res.status(200).json(body);
+      let ids,agid,exact;
+      if(req.method==='GET'&&view==='tour'){
+        const token=req.query.token;
+        if(typeof token!=='string'||!/^[-_a-zA-Z0-9]{24}$/.test(token))throw fail(404,'地圖連結無效。');
+        const snap=await getAdmin().firestore.collection('propertyMapShares').doc(token).get();
+        const tour=snap.data();
+        if(!tour||!Number.isFinite(tour.expiresAt)||tour.expiresAt<=now())throw fail(410,'分享連結已失效，請聯絡業務重新提供。');
+        ({ids,agid,exact}=tour);
+      }else if(req.method==='POST'&&['preview','tour'].includes(view)){
+        const {uid}=await authenticate(req);
+        const db=getAdmin().firestore;
+        if(uid!=='KiYlsnWcChW5muRkG167r7Mi1132'&&!(await db.collection('colleagues').doc(uid).get()).exists)throw fail(403,'尚未開通 CRM。');
+        ids=req.body?.ids;
+        if(!Array.isArray(ids)||!ids.length||ids.length>100||ids.some(id=>typeof id!=='string'||!/^[-\w]{1,160}$/.test(id))||new Set(ids).size!==ids.length)throw fail(400,'請選取 1 至 100 筆物件。');
+        exact=req.body.exact===true;
+        agid=/^\d{1,12}$/.test(req.body.agid||'')?String(req.body.agid):'';
+        if(view==='tour'){
+          const token=randomBytes(18).toString('base64url');
+          const expiresAt=now()+expireAfter;
+          await db.collection('propertyMapShares').doc(token).create({ids,exact,agid,expiresAt,ownerUid:uid});
+          return send({token,expiresAt});
+        }
+      }else throw fail(405,'不支援的地圖操作。');
+      const db=getAdmin().firestore;
+      const [records,source]=await Promise.all([db.getAll(...ids.map(id=>db.collection('properties').doc(id))),readAtlas(fetcher)]);
+      const {points,...map}=source;
+      const items=records.map(s=>listing(s.data(),points,exact,agid,map.bounds));
+      return send({items,map});
+    }catch(error){
+      const code=error.statusCode||503;
+      return res.status(code).json({error:code===401?'請先登入 CRM。':code<500?error.message:'生活地圖暫時無法載入，請重試。'});
+    }
+  };
+}
+module.exports={readAtlas,listing,createAtlasHandler};

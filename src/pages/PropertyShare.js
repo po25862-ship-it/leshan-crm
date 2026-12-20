@@ -22,7 +22,9 @@ export default function PropertyShare({ properties, onClose, defaultBuyerId = ""
   const [messageMode, setMessageMode] = useState(() => properties.length > 0 && properties.every(isIncomeProperty) ? "income" : "recommend");
   const [intros, setIntros] = useState({ recommend: DEFAULT_PROPERTY_SHARE_INTRO, "price-drop": DEFAULT_PRICE_DROP_INTRO, income: DEFAULT_INCOME_PROPERTY_INTRO });
   const intro = intros[messageMode];
-  const [previewText, setPreviewText] = useState("");
+  const [draftText, setDraftText] = useState("");
+  const mapPanel=useRef(null);
+  const [tour,setTour]=useState(null);
   const [buyerId, setBuyerId] = useState(defaultBuyerId);
   const recipientId = selectedBuyerId !== undefined ? selectedBuyerId : buyerId;
   const [logging, setLogging] = useState(false);
@@ -36,6 +38,10 @@ export default function PropertyShare({ properties, onClose, defaultBuyerId = ""
   const sharedProperties = messageMode === "price-drop" ? priceDropProperties : messageMode === "income" ? incomeProperties : properties;
   const excludedProperties = useMemo(() => messageMode === "price-drop" ? properties.filter(property => !propertySharePriceDrop(property)) : messageMode === "income" ? properties.filter(property => !isIncomeProperty(property)) : [], [properties, messageMode]);
   const sharedPropertyKey = sharedProperties.map((property) => property.id).join("|");
+  const tourKey=JSON.stringify([sharedPropertyKey,agid,messageMode]);
+  useEffect(()=>{setTour(null);},[tourKey]);
+  const tourUrl=tour?.key===tourKey?tour.url:"";
+  const previewText=draftText+(tourUrl?"\n\n📍 本次帶看地圖與附近生活機能\n"+tourUrl:"");
   const hasShareContent = sharedProperties.length > 0 && !!previewText.trim();
   const canIntroduce = !!onIntroduced && !!defaultBuyerId && recipientId === defaultBuyerId;
   useEffect(() => { setBuyerId(defaultBuyerId); }, [defaultBuyerId]);
@@ -48,7 +54,7 @@ export default function PropertyShare({ properties, onClose, defaultBuyerId = ""
 
   // 開頭文字或選取的物件變動時，重新產生預覽文字（產生後你還是可以自己再手動調整）
   useEffect(() => {
-    setPreviewText(buildPropertyShareText(properties, intro, agid, includeMaps, messageMode));
+    setDraftText(buildPropertyShareText(properties, intro, agid, includeMaps, messageMode));
   }, [intro, properties, agid, includeMaps, messageMode]);
 
   const onCopy = async () => {
@@ -145,9 +151,10 @@ export default function PropertyShare({ properties, onClose, defaultBuyerId = ""
         <textarea rows="2" value={intro} onChange={(e) => setIntros((current) => ({ ...current, [messageMode]: e.target.value }))} />
       </div>
 
+      {sharedProperties.length > 0 && <button type="button" className="btn ghost" style={{marginBottom:10}} onClick={()=>mapPanel.current?.scrollIntoView?.({block:'start'})}>📍 帶看地圖與生活機能</button>}
       <label style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10, fontSize: 13, cursor: "pointer" }}>
         <input type="checkbox" checked={includeMaps} onChange={(e) => setIncludeMaps(e.target.checked)} />
-        文字另外附上地圖連結（選填）
+        另外附上每間的 Google 地圖路段連結（選填）
       </label>
       {includeMaps && <p style={{ margin: "0 0 14px", color: "var(--muted)", fontSize: 12, lineHeight: 1.6 }}>
         分享文字會另外附上每間的路段連結；位置圖可下載成圖片，直接傳給客人。
@@ -157,13 +164,14 @@ export default function PropertyShare({ properties, onClose, defaultBuyerId = ""
         <label>預覽（可以自己再修改，複製/記錄都是用這裡的內容）</label>
         <textarea
           rows={Math.min(22, 6 + sharedProperties.length * (includeMaps ? 8 : 7) + (messageMode === "price-drop" ? sharedProperties.length * 2 : 0))}
-          value={previewText}
-          onChange={(e) => setPreviewText(e.target.value)}
+          value={draftText}
+          onChange={(e) => setDraftText(e.target.value)}
           style={{ fontFamily: "inherit", background: "#FAFAF8" }}
         />
       </div>
 
       <div style={{ display: "flex", gap: 10, marginBottom: 16, flexWrap: "wrap" }}>
+        {tourUrl&&<div style={{width:'100%',overflowWrap:'anywhere'}}>📍 本次帶看地圖與附近生活機能（複製時會一併附上）<br/><a href={tourUrl} target="_blank" rel="noreferrer">{tourUrl}</a></div>}
         <button className="btn" onClick={onCopy} disabled={!agid || !hasShareContent}>
           {copied ? "已複製！" : "複製文字"}
         </button>
@@ -185,7 +193,7 @@ export default function PropertyShare({ properties, onClose, defaultBuyerId = ""
         {introductionError && <p role="alert" className="need-error">{introductionError}</p>}
       </div>
       </div>
-      {sharedProperties.length > 0 && <PropertyShareMap key={sharedPropertyKey} properties={sharedProperties} />}
+      {sharedProperties.length > 0 && <div ref={mapPanel} style={{scrollMarginTop:110}}><PropertyShareMap key={tourKey} properties={sharedProperties} user={user} agid={agid} tourUrl={tourUrl} onLink={url=>setTour({key:tourKey,url})} /></div>}
       </div>
     </div>
   );

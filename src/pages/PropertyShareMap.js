@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import PropertyAtlas from "../components/PropertyAtlas";
 import { todayStr } from "../lib/dates";
 import { clearManualSharePoint, locateSharedProperties, saveManualSharePoint } from "../lib/propertyShareMap";
 import { getShareMapLayout, panShareMapViewport, pointFromShareMapClick,
@@ -13,7 +14,16 @@ function savedMapStyle() {
   catch { return "positron"; }
 }
 
-export default function PropertyShareMap({ properties }) {
+export default function PropertyShareMap({properties,user,agid,onLink,tourUrl}) {
+  const [showPng,setShowPng]=useState(false);
+  return <div style={{minWidth:0}}>
+    <PropertyAtlas properties={properties} user={user} agid={agid} onLink={onLink} tourUrl={tourUrl}/>
+    <button type="button" className="btn ghost" aria-expanded={showPng} onClick={()=>setShowPng(!showPng)}>{showPng?'收起路段位置圖':'製作路段位置圖（PNG）'}</button>
+    {showPng&&<PropertyPngMap properties={properties}/>}
+  </div>;
+}
+
+function PropertyPngMap({ properties }) {
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");

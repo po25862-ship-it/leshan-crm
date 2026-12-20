@@ -11,7 +11,7 @@ jest.mock("../hooks/usePersonalAgid", () => ({ usePersonalAgid: () => ({ agid: "
 jest.mock("../hooks/useSharedCollection", () => ({ useSharedCollection: () => ({ items: [{ id: "buyer1", name: "客人", tags: ["買方"] }] }) }));
 jest.mock("../lib/linePersonal", () => ({ openLinePersonalTool: jest.fn() }));
 jest.mock("./BuyerRecipientPicker", () => () => null);
-jest.mock("./PropertyShareMap", () => ({ properties }) => <div data-testid="map-order">{properties.map((property, index) => `${index + 1}. ${property.title}`).join("／")}</div>);
+jest.mock("./PropertyShareMap", () => ({ properties,onLink }) => <><button onClick={()=>onLink("https://example.org/map")}>建立地圖</button><div data-testid="map-order">{properties.map((property, index) => `${index + 1}. ${property.title}`).join("／")}</div></>);
 jest.mock("firebase/firestore", () => ({
   addDoc: jest.fn(async () => ({ id: "fixture-log" })),
   collection: jest.fn((_, path) => path),
@@ -135,4 +135,14 @@ test("income mode keeps copy, map numbering and recipient record aligned, and pr
   await act(async()=>button("複製文字").click());expect(navigator.clipboard.writeText).toHaveBeenCalledWith(preview.value);
   await act(async()=>button("記錄到互動紀錄").click());
   expect(addDoc).toHaveBeenCalledWith("contacts/buyer1/interactions",expect.objectContaining({properties:[{label:"收租店面",propertyId:"rent"}]}));
+});
+
+test("地圖只附在原本對應的清單，保留手寫內容",async()=>{
+ const preview=host.querySelectorAll('textarea')[1];
+ act(()=>Simulate.change(preview,{target:{value:'測試傳送'}}));
+ act(()=>button('建立地圖').click());
+ await act(async()=>button('複製文字').click());
+ expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith('測試傳送\n\n📍 本次帶看地圖與附近生活機能\nhttps://example.org/map');
+ act(()=>root.render(<PropertyShare properties={[{...properties[0],id:'another'}]} onClose={jest.fn()}/>));
+ expect(host.textContent).not.toContain('https://example.org/map');
 });
