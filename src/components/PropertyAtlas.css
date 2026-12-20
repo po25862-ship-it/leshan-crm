@@ -82,3 +82,9 @@
 .ta-options button[aria-pressed=true],.ta-categories button[aria-expanded=true]{border-color:#2c765c;background:#e8f4ec}
 .ta-options button[aria-pressed=true] span:before{content:"✓ ";color:#15533e}
 @container(max-width:560px){.ta-categories{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.ta-picker,.ta-choice{padding:10px}.ta-pick-head button{font-size:13px;padding:5px 7px}.ta-categories button{padding:8px}.ta-choice strong{width:100%}}
+.ta-community{margin-top:12px;padding-top:12px;border-top:1px solid #d3e0d8}
+.ta-community-actions{display:flex;flex-wrap:wrap;gap:8px}
+.ta-community .ta-store{background:var(--pine);color:#fff;border-color:transparent}
+.ta-community .ta-store:disabled{color:#416659;background:#e0ece6;opacity:1}
+.ta-community strong{display:block;color:#1a614a;font-size:14px;line-height:1.6}
+.ta-community [role=alert]{color:#a53318}

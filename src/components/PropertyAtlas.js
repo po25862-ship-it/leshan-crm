@@ -85,7 +85,7 @@ function SheetExport({data,active}){
   </div>;
 }
 
-function TourView({data,internal,guest,prefs,onChange,busy}){
+function TourView({data,internal,guest,prefs,onChange,onSave,saveStatus,busy}){
   const items=useMemo(()=>data.items.map((row,i)=>({
     ...row,places:resolvePlaces(locationOptions(data.map.poi,row.xy),prefs[i])
   })),[data,prefs]);
@@ -115,7 +115,8 @@ function TourView({data,internal,guest,prefs,onChange,busy}){
     {focus?<iframe title="林口台地生活地圖" className="ta-map" referrerPolicy="no-referrer" src={focus} allow="fullscreen"/>:
       <Overview key={revision} map={map} items={items} active={active} onSelect={choose}/>}
     {!focus&&<div className="ta-legend"><span>機場捷運</span><span>主要道路</span></div>}
-    {!focus&&!guest&&!internal&&item.xy&&<AmenityPicker key={active} row={item} index={active} options={options} value={prefs[active]||{}} onChange={next=>onChange(active,next)} busy={busy}/>}
+    {!focus&&!guest&&!internal&&item.xy&&<AmenityPicker key={active} row={item} index={active} options={options} value={prefs[active]||{}} onChange={next=>onChange(active,next)} busy={busy}
+      onSave={()=>onSave(active)} status={saveStatus?.id===item.amenityProfile?.id?saveStatus:null}/>}
     {internal&&!focus&&<p>生活機能已自動帶入。要更換地點或製作圖片，請點「分享給客人」。</p>}
     {!internal&&!focus&&items.some(row=>row.xy)&&<SheetExport key={active+revision} data={{items,map}} active={active}/>}
     {items.length>1&&<p>點地圖編號或下方物件，可切換附近生活機能。重疊的編號可連點切換。</p>}
@@ -148,18 +149,34 @@ function TourView({data,internal,guest,prefs,onChange,busy}){
 export default function PropertyAtlas({properties,user,agid,token,onLink,tourUrl,internal=false}){
   const [exact,setExact]=useState(internal),[version,refresh]=useState(0);
   const [data,setData]=useState(null),[error,setError]=useState('');
-  const [prefs,setPrefs]=useState({});
+  const [edits,setEdits]=useState({});
+  const [saveStatus,setSaveStatus]=useState(null);
+  const [saving,setSaving]=useState(false);
+  const guest=token!==undefined;
+  // An explicit empty override means "automatic for this listing", even when a preset exists.
+  const prefs=useMemo(()=>{
+    if(guest)return data?.amenities||{};
+    const effective={};
+    data?.items.forEach((row,i)=>{
+      const profile=row.amenityProfile;
+      const local=edits[i];
+      const choices=local&&local.id===profile?.id?local.choices:profile?.choices;
+      if(row.xy&&choices&&Object.keys(choices).length)effective[i]=choices;
+    });
+    return effective;
+  },[guest,data,edits]);
   const url=tourUrl;
   function editPlaces(i,row){
-    const next={...prefs};
-    if(Object.keys(row).length)next[i]=row;else delete next[i];
-    setPrefs(next);
+    const next={...edits};
+    if(row===null)delete next[i];
+    else next[i]={id:data.items[i].amenityProfile?.id,choices:row};
+    setEdits(next);
+    setSaveStatus(null);
     if(url)onLink?.('');
     setFeedback(url?'已更新地點，請重新建立連結。舊連結仍保留原設定。':'');
   }
   const [busy,setBusy]=useState(false),[feedback,setFeedback]=useState('');
   const key=JSON.stringify(properties?.map(p=>p.id)||[]);
-  const guest=token!==undefined;
   const alive=useRef(true);
   useEffect(()=>{alive.current=true;return ()=>{alive.current=false;};},[]);
   useEffect(()=>{
@@ -171,6 +188,24 @@ export default function PropertyAtlas({properties,user,agid,token,onLink,tourUrl
     }).catch(err=>{if(!ctrl.signal.aborted)setError(err.message);});
     return ()=>ctrl.abort();
   },[guest,token,user,key,agid,exact,version]);
+  async function saveCommunity(i){
+    const row=data.items[i],profile=row.amenityProfile;
+    if(!profile||busy||saving)return;
+    const choices=prefs[i]||{};
+    setSaving(true);
+    setSaveStatus({id:profile.id,message:'正在儲存共用設定…'});
+    try{
+      const saved=await tourRequest('community',user,{ids:[properties[i].id],profileId:profile.id,revision:profile.revision,choices});
+      if(!alive.current)return;
+      if(saved.id!==profile.id||saved.revision!==profile.revision+1)throw new Error('無法確認儲存結果，請更新地圖。');
+      setData(current=>({...current,items:current.items.map(item=>item.amenityProfile?.id===saved.id?{...item,amenityProfile:saved}:item)}));
+      setEdits(current=>{const next={...current};delete next[i];return next;});
+      if(url)onLink?.('');
+      setSaveStatus({id:saved.id,message:Object.keys(choices).length?'已儲存「'+row.community+'」。同事下次開啟同社區會自動帶入。':'已將「'+row.community+'」的店內共用設定恢復為自動。'});
+    }catch(err){
+      if(alive.current)setSaveStatus({id:profile.id,error:true,message:err.message});
+    }finally{if(alive.current)setSaving(false);}
+  }
   async function share(){
     setBusy(true);setFeedback('');
     try{
@@ -182,15 +217,18 @@ export default function PropertyAtlas({properties,user,agid,token,onLink,tourUrl
   }
   return <div className={'ta-wrap'+(guest?' ta-guest':'')}>
     <header><div><small>樂善房仲　／　林口台地</small><h3><MapPin size={21}/>帶看生活地圖{data?' · '+data.items.length+' 間':''}</h3></div>
-    <button type="button" disabled={busy} onClick={()=>refresh(v=>v+1)} aria-label="重新讀取生活地圖"><RefreshCw size={16}/> 更新</button></header>
+    <button type="button" disabled={busy||saving} onClick={()=>{
+      if(url){onLink?.('');setFeedback('已更新預覽，分享前請重新建立連結。');}
+      setSaveStatus(null);refresh(v=>v+1);
+    }} aria-label="重新讀取生活地圖"><RefreshCw size={16}/> 更新</button></header>
     {!guest&&!internal&&<div className="ta-share">
-      <label><input type="checkbox" checked={exact} disabled={busy} onChange={e=>{setExact(e.target.checked);onLink?.('');setFeedback(url?'請重新建立連結。原連結的可見範圍維持不變。':'');}}/>客人可看門牌點位</label>
+      <label><input type="checkbox" checked={exact} disabled={busy||saving} onChange={e=>{setExact(e.target.checked);onLink?.('');setFeedback(url?'請重新建立連結。原連結的可見範圍維持不變。':'');}}/>客人可看門牌點位</label>
       <p>{exact?'點位可能辨識出建物，請確認可提供給客人。':'預設只顯示社區或路段。'}持連結者可看這次清單，效期 30 天。</p>
       {url?<div className="ta-tools"><button type="button" onClick={async()=>{try{await navigator.clipboard.writeText(url);setFeedback('已複製地圖連結。');}catch{setFeedback('請長按預覽連結複製。');}}}><Copy size={15}/> 複製地圖連結</button><a href={url} target="_blank" rel="noreferrer">預覽客人版 ↗</a><button type="button" onClick={()=>{onLink?.('');setFeedback('已移出文字，原連結在效期內仍可使用。');}}>從文字移除</button></div>:
-        <button type="button" className="ta-primary" disabled={!data||busy||!data.items.some(i=>i.xy)} onClick={share}>{busy?'建立中…':'建立連結並加入分享文字'}</button>}
+        <button type="button" className="ta-primary" disabled={!data||busy||saving||!data.items.some(i=>i.xy)} onClick={share}>{busy?'建立中…':'建立連結並加入分享文字'}</button>}
       {data&&!data.items.some(i=>i.xy)&&<p>所選物件都沒有可核對的點位，請檢查地址或改用下方路段位置圖。</p>}
       {feedback&&<p role="status">{feedback}</p>}
     </div>}
-    {error?<p role="alert">{error}　<a href={ATLAS} target="_blank" rel="noreferrer">開啟生活地圖 ↗</a></p>:!data?<p role="status">正在讀取社區和生活機能…</p>:<TourView data={data} internal={internal} guest={guest} busy={busy} prefs={guest?data.amenities||{}:prefs} onChange={editPlaces}/>}
+    {error?<p role="alert">{error}　<a href={ATLAS} target="_blank" rel="noreferrer">開啟生活地圖 ↗</a></p>:!data?<p role="status">正在讀取社區和生活機能…</p>:<TourView data={data} internal={internal} guest={guest} busy={busy||saving} prefs={prefs} onChange={editPlaces} onSave={saveCommunity} saveStatus={saveStatus}/>}
   </div>;
 }

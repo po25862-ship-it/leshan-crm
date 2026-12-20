@@ -1,7 +1,7 @@
 import React,{useState} from 'react';
 import {amenityKinds,distanceLabel} from '../lib/tourAtlas';
 
-export default function AmenityPicker({row,index,options,value,onChange,busy}){
+export default function AmenityPicker({row,index,options,value,onChange,onSave,status,busy}){
   const [kind,setKind]=useState('');
   const [search,setSearch]=useState('');
   const [limit,setLimit]=useState(15);
@@ -12,16 +12,22 @@ export default function AmenityPicker({row,index,options,value,onChange,busy}){
     onChange(next);setKind('');setSearch('');
   }
   const custom=Object.keys(value).length>0;
+  const profile=row.amenityProfile;
+  const shared=profile?.choices||{};
+  const hasShared=Object.keys(shared).length>0;
+  const changed=amenityKinds.some(label=>value[label]!==shared[label]);
+  const missing=amenityKinds.some(label=>value[label]&&!row.places.some(p=>p.kind===label));
+  function restore(){setKind('');setSearch('');onChange(null);}
   return <section className="ta-picker" aria-label="選擇生活機能">
     <div className="ta-pick-head">
       <strong>{index+1}　{row.community||row.title} · 生活機能</strong>
       <button type="button" disabled={busy||!custom} onClick={()=>{onChange({});setKind('');setSearch('');}}>{custom?'恢復自動':'自動帶入中'}</button>
     </div>
-    <p>依{row.kind}各選最近一處。點下方類別可更換或隱藏，僅調整這間。</p>
+    <p>{hasShared&&!changed?'已套用店內共用設定。':'點下方類別可更換或隱藏地點。'}未指定的類別會依{row.kind}自動選最近一處。</p>
     <div className="ta-categories">
       {amenityKinds.map(label=>{
         const place=row.places.find(p=>p.kind===label);
-        const state=value[label]===false?'已隱藏':value[label]?place?'自選':'地點已變動':'';
+        const state=value[label]===false?'已隱藏':value[label]?place?(value[label]===shared[label]?'共用':'自選'):'地點已變動':'';
         return <button type="button" key={label} disabled={busy} aria-expanded={label===kind} onClick={()=>{setKind(kind===label?'':label);setSearch('');setLimit(15);}}>
           <span>{label}<small>{place&&state?state:'⌄'}</small></span>
           <strong>{place?.name||state||'附近無資料'}</strong>
@@ -45,6 +51,17 @@ export default function AmenityPicker({row,index,options,value,onChange,busy}){
         {!matches.length&&<p>在{kind==='捷運'?' 8 ':' 2.5 '}公里內找不到符合的地點。</p>}
       </div>
     </div>}
+    {profile?<div className="ta-community">
+      <div className="ta-community-actions">
+        {changed&&hasShared&&<button type="button" disabled={busy} onClick={restore}>套用店內設定</button>}
+        <button type="button" className="ta-store" disabled={busy||!changed||missing} onClick={onSave}>
+          {changed?(custom?'存為社區共用':'將社區共用恢復自動'):hasShared?'已套用社區共用':'存為社區共用'}
+        </button>
+      </div>
+      {missing?<p role="alert">有地點已變動，請重新選擇或改為自動。</p>:
+        <p>{changed?'目前只改這間。儲存後會更新全店「'+row.community+'」的預設，包含隱藏的類別。':'選好地點後可存為社區共用，同事下次開啟就會帶入。'}</p>}
+      {status&&<strong role={status.error?'alert':'status'}>{status.message}</strong>}
+    </div>:<p>尚未核對到唯一社區，這次選擇只用於本次分享。</p>}
     <p>地圖標示會避開重疊，圖片下方會列出各物件選取的地點與直線距離。</p>
   </section>;
 }

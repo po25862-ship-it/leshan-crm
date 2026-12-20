@@ -1,4 +1,7 @@
 const { randomBytes } = require('node:crypto');
+const {communityKey}=require('../../src/lib/propertySurveyCommunities');
+const {caseId,OWNER_UID}=require('./property-survey-service');
+const {amenityKinds,locationOptions}=require('../../src/lib/tourAmenityOptions');
 const { matchProperty } = require('./atlas-address');
 const { officialPropertyUrl,publicPropertyAddress } = require('./public-property-map');
 const { normalizeCaseAddress }=require('../../src/lib/taiwanAddress');
@@ -77,7 +80,7 @@ function checkedPreferences(value,count){
     if(!/^(0|[1-9][0-9]?)$/.test(index)||Number(index)>=count||!choices||typeof choices!=='object'||Array.isArray(choices))throw invalid();
     const row={};
     for(const [kind,key] of Object.entries(choices)){
-      if(!['捷運','學校','公園','採買','醫療','餐飲'].includes(kind))throw invalid();
+      if(!amenityKinds.includes(kind))throw invalid();
       if(key!==false&&(typeof key!=='string'||key.length>200||!/^-?[0-9.]+,-?[0-9.]+[|].+$/.test(key)))throw invalid();
       row[kind]=key;
     }
@@ -85,6 +88,49 @@ function checkedPreferences(value,count){
   }
   return prefs;
 }
+// Keyed like the store's community master, with independent permissions and revisions.
+const profileId=row=>row.xy&&row.community&&!row.conflict?caseId(communityKey(row.community)):null;
+const profileRef=(db,id)=>db.collection('propertyMapCommunityDefaults').doc(id);
+async function addCommunityDefaults(db,items){
+  const ids=[...new Set(items.map(profileId).filter(Boolean))];
+  if(!ids.length)return;
+  const docs=await db.getAll(...ids.map(id=>profileRef(db,id)));
+  const defaults=new Map(ids.map((id,i)=>{
+    const saved=docs[i].data();
+    return [id,{id,revision:saved?.revision||0,choices:saved?.choices||{}}];
+  }));
+  for(const row of items){
+    const id=profileId(row);
+    if(id)row.amenityProfile=defaults.get(id);
+  }
+}
+
+async function saveCommunityDefaults(db,uid,body,fetcher,now){
+  if(body.ids.length!==1||!Number.isSafeInteger(body.revision)||body.revision<0||
+     !/^[a-f0-9]{32}$/.test(body.profileId)||!body.choices)throw fail(400,'請確認要儲存的社區。');
+  const choices=checkedPreferences({0:body.choices},1)[0];
+  const {points,poi,bounds}=await readAtlas(fetcher);
+  const property=db.collection('properties').doc(body.ids[0]);
+  return db.runTransaction(async tx=>{
+    // Derive the community from the live listing. Never accept a client-provided name or address.
+    const row=listing((await tx.get(property)).data(),points,false,'',bounds);
+    const id=profileId(row);
+    if(!id||id!==body.profileId)throw fail(409,'物件的社區已變動或無法確認，請更新地圖。');
+    const ref=profileRef(db,id);
+    const revision=(await tx.get(ref)).data()?.revision||0;
+    if(revision!==body.revision)throw fail(409,'同事已更新這個社區，請更新地圖後核對新版。');
+    const options=locationOptions(poi,row.xy);
+    for(const [kind,value] of Object.entries(choices)){
+      if(value!==false&&!options.some(place=>place.id===value&&place.kind===kind)){
+        throw fail(400,kind+'地點已變動或超出社區範圍，請重新選擇。');
+      }
+    }
+    const profile={choices,revision:revision+1};
+    tx.set(ref,{...profile,community:row.community,updatedAt:now(),updatedBy:uid});
+    return {id,...profile};
+  });
+}
+
 function createAtlasHandler({getAdmin,authenticate,fetcher=fetch,now=Date.now}){
   return async function handle(req,res){
     res.setHeader('Cache-Control','private, no-store');
@@ -100,12 +146,13 @@ function createAtlasHandler({getAdmin,authenticate,fetcher=fetch,now=Date.now}){
         const tour=snap.data();
         if(!tour||!Number.isFinite(tour.expiresAt)||tour.expiresAt<=now())throw fail(410,'分享連結已失效，請聯絡業務重新提供。');
         ({ids,agid,exact,amenities={}}=tour);
-      }else if(req.method==='POST'&&['preview','tour'].includes(view)){
+      }else if(req.method==='POST'&&['preview','tour','community'].includes(view)){
         const {uid}=await authenticate(req);
         const db=getAdmin().firestore;
-        if(uid!=='KiYlsnWcChW5muRkG167r7Mi1132'&&!(await db.collection('colleagues').doc(uid).get()).exists)throw fail(403,'尚未開通 CRM。');
+        if(uid!==OWNER_UID&&!(await db.collection('colleagues').doc(uid).get()).exists)throw fail(403,'尚未開通 CRM。');
         ids=req.body?.ids;
         if(!Array.isArray(ids)||!ids.length||ids.length>100||ids.some(id=>typeof id!=='string'||!/^[-\w]{1,160}$/.test(id))||new Set(ids).size!==ids.length)throw fail(400,'請選取 1 至 100 筆物件。');
+        if(view==='community')return send(await saveCommunityDefaults(db,uid,req.body,fetcher,now));
         exact=req.body.exact===true;
         agid=/^\d{1,12}$/.test(req.body.agid||'')?String(req.body.agid):'';
         if(view==='tour'){
@@ -120,6 +167,8 @@ function createAtlasHandler({getAdmin,authenticate,fetcher=fetch,now=Date.now}){
       const [records,source]=await Promise.all([db.getAll(...ids.map(id=>db.collection('properties').doc(id))),readAtlas(fetcher)]);
       const {points,...map}=source;
       const items=records.map(s=>listing(s.data(),points,exact,agid,map.bounds));
+      // Existing guest links always use their own snapshot, even after staff change a preset.
+      if(view==='preview')await addCommunityDefaults(db,items);
       const visible=Object.fromEntries(Object.entries(amenities).filter(([index])=>items[index]?.xy));
       return send({items,map,amenities:visible});
     }catch(error){
