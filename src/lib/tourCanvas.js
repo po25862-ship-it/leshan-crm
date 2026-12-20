@@ -1,10 +1,10 @@
 // All geometry, including the marker tips, uses the atlas metre grid.
-import {frameFor,pinGroups} from './tourAtlas';
+import {amenityKinds,distanceLabel,districtFrame,nearby,pinGroups,placeMap} from './tourAtlas';
 
 const ink='#173d49',coral='#c8412c',paper='#fcfaf2';
 const surfaces={industrial:'#dce4e5',retail:'#ffe0c3',hospital:'#f7c7c3',block:'#e7e1d3',community:'#e9d8bf',school:'#f9dda0',grass:'#b4dbaf',wood:'#a5d1ae',water:'#9ad5df'};
 const roads={waterway:[2,'#90ccdc'],minor:[2.2,'#fff'],tertiary:[4.5,'#fff'],secondary:[8,'#fabe7a'],primary:[12,'#ec8b53'],motorway:[11,'#466975']};
-const colors={'捷運':'#76428e','學校':'#ae6914','公園':'#247552','採買':'#087a85','醫療':'#b5455d','地標':'#526575'};
+const colors={'捷運':'#76428e','學校':'#ae6914','公園':'#247552','採買':'#087a85','醫療':'#b5455d','餐飲':'#9b502e'};
 const face='"PingFang TC","Microsoft JhengHei","Heiti TC",sans-serif';
 const shapes=new WeakMap();
 const font=(px,bold=650)=>bold+' '+px+'px '+face;
@@ -93,23 +93,14 @@ function symbol(c,kind,x,y){
     box(c,-5,-2,10,7,1,'white');stroke([-2,-2],[-2,-4],[0,-5],[2,-4],[2,-2]);
   }else if(kind==='醫療'){
     c.fillRect(-1.5,-5,3,10);c.fillRect(-5,-1.5,10,3);
+  }else if(kind==='餐飲'){
+    stroke([-5,-1],[5,-1],[3,3],[-3,3],[-5,-1]);stroke([-2,5],[2,5]);
+    stroke([-2,-5],[-2,-3]);stroke([2,-5],[2,-3]);
   }else if(kind==='捷運'){
     box(c,-5,-6,10,10,2,'white');box(c,-3.6,-4,7.2,4,1,color);
     circle(c,-2,2,.9,color);circle(c,2,2,.9,color);stroke([-2,3],[-4,6]);stroke([2,3],[4,6]);
   }else circle(c,0,0,3,'white');
   c.restore();
-}
-function kindOf(name,type){
-  if(type==='捷運')return '捷運';
-  if(type==='地標'){
-    if(/國小|國中|高中|國民小學|大學$/.test(name))return '學校';
-    if(/公園|滯洪池/.test(name))return '公園';
-    if(/市場/.test(name))return '採買';
-    if(/運動中心|三井|郵局|圖書館|樂善寺|郵政營運中心/.test(name))return '地標';
-  }
-  if(type==='購物'&&/全聯|家樂福|好市多|美廉社|三井|超市/.test(name))return '採買';
-  if(type==='醫藥'&&/醫院|診所|藥局/.test(name))return '醫療';
-  return '';
 }
 export function mapNumber(ids,active){
   return ids.length>2?(ids.includes(active)?active+1:ids[0]+1)+' +'+(ids.length-1):ids.map(i=>i+1).join('·');
@@ -147,36 +138,52 @@ function annotate(c,map,view,w,h,groups,items,active,print){
       break;
     }
   }
-  const poi=[];
-  for(const [name,a,b,type] of map.poi){
-    const [u,v]=project(a,b);
-    if(u<13||v<13||u>w-13||v>h-13)continue;
-    const kind=kindOf(name,type);
-    if(kind)poi.push({name,kind,u,v,d:Math.hypot(u-w/2,v-h/2)});
-  }
-  const used=new Set(),counts={};
-  const report=(p)=>{
-    const {name,kind,u,v}=p,key=kind+name;
-    if(used.has(key)||!fits(u,v,11,11))return;
+  function report({name,kind,xy,manual}){
+    const [u,v]=project(...xy);
+    if(u<8||v<8||u>w-8||v>h-8)return;
     const rail=kind==='捷運',fs=rail?size+2:size;
-    const label=ellipsis(name.replace('龜山區樂善里零售市場','樂善市場'),compact?9:13);
+    const label=ellipsis(name,compact?9:13);
     c.font=font(fs,700);
     const half=Math.ceil(c.measureText(label).width/2)+5;
     const color=colors[kind];
-    for(const [dx,dy] of [[half+10,0],[-half-10,0],[0,22],[0,-22]]){
+    const free=fits(u,v,11,11);
+    const offsets=[[half+10,0],[-half-10,0],[0,22],[0,-22],[half,22],[-half,-22],[half,-22],[-half,22]];
+    // If an icon collides with a property, retain its real location and lead out to a free label.
+    for(const [dx,dy] of offsets){
       const a=u+dx,b=v+dy;
-      if(!fits(a,b,half+2,12))continue;
-      reserve(a,b,half+3,13);reserve(u,v,12,12);
+      const iconX=a+(dx<0?half+9:-half-9);
+      if(!fits(a,b,half+2,12)||(!free&&!fits(iconX,b,11,11)))continue;
+      reserve(a,b,half+3,13);reserve(free?u:iconX,free?v:b,12,12);
+      if(!free||Math.abs(dx*dy)>0)line(c,[[u,v],[free?a:iconX,b]],color,1);
       box(c,a-half,b-10,half*2,20,4,rail?color:'#ffffffef',rail?'white':color,rail?1.5:.8);
       text(c,label,a,b+.5,rail?'white':color,fs,700);
-      symbol(c,kind,u,v);used.add(key);counts[kind]=(counts[kind]||0)+1;
+      symbol(c,kind,free?u:iconX,free?v:b);
       return;
     }
-  };
-  poi.sort((a,b)=>a.d-b.d);
-  for(const k of ['捷運','學校','公園','採買']){
-    for(const p of poi)if(p.kind===k&&(k==='捷運'||!counts[k]))report(p);
+    // Keep crowded labels close to the point. Do not draw across existing labels.
+    if(manual||print||kind!=='餐飲'){
+      for(const dy of [-30,30,-51,51,-71,71]){
+        for(const dx of [0,-28,28,-56,56]){
+          const b=v+dy,a=Math.max(half+28,Math.min(w-half-6,u+dx));
+          if(!fits(a-10,b,half+13,12))continue;
+          const edge=Math.max(a-half-10,Math.min(a+half,u));
+          if(!fits((u+edge)/2,(v+b)/2,1,1))continue;
+          reserve(a-10,b,half+13,13);
+          line(c,[[u,v],[edge,b]],color,1);
+          circle(c,u,v,2.7,color);
+          box(c,a-half,b-10,half*2,20,4,rail?color:'#ffffffef',rail?'white':color,1);
+          text(c,label,a,b+.5,rail?'white':color,fs,700);
+          symbol(c,kind,a-half-9,b);
+          return;
+        }
+      }
+    }
+    if(free){symbol(c,kind,u,v);reserve(u,v,12,12);}
   }
+  const priority=new Set((items[active]?.places||[]).map(place=>place.id));
+  const selected=[...(map.selected||[])].sort((a,b)=>Number(b.manual)-Number(a.manual)||amenityKinds.indexOf(a.kind)-amenityKinds.indexOf(b.kind));
+  for(const place of selected)if(priority.has(place.id))report(place);
+  for(const place of selected)if(!priority.has(place.id))report(place);
   const roadsSeen=new Set();
   const streetSize=compact?11:13;
   function street([name,a,b,angle]){
@@ -202,10 +209,6 @@ function annotate(c,map,view,w,h,groups,items,active,print){
   }
   const labels=map.labels.filter(([,a,b])=>Math.abs(a-x)*z<w/2&&Math.abs(b-y)*z<h/2);
   for(const row of labels)if(/^(文化一路|文化二路|樂善二路|樂學路|華亞三路|牛角坡路|文青路|復興一路|忠孝路|中山高速公路)$/.test(row[0]))street(row);
-  for(const p of poi){
-    const limit=p.kind==='醫療'?1:(compact?2:5);
-    if(!(counts[p.kind]>=limit))report(p);
-  }
   for(const row of labels)if(roadsSeen.size<(compact?9:22))street(row);
   for(const g of visible){
     const label=mapNumber(g.ids,active),picked=g.ids.includes(active);
@@ -234,10 +237,15 @@ export function drawTourMap(canvas,map,view,w,h,groups,items,active,ratio=Math.m
 export const perSheet=8;
 export function renderDistrictSheet({map,items},active,page,makeCanvas=()=>document.createElement('canvas'),sample=false){
   const start=page*perSheet,end=Math.min(items.length,start+perSheet);
-  const rows=items.slice(start,end);
+  const rows=items.slice(start,end).map(row=>({...row,places:row.places||nearby(map.poi,row.xy)}));
+  const printable=items.slice();
+  rows.forEach((row,i)=>{printable[start+i]=row;});
+  const district=placeMap(map,rows);
+  const rowHeight=row=>52+Math.ceil(row.places.length/2)*29;
+  const listHeight=rows.reduce((sum,row)=>sum+rowHeight(row),0);
   const w=640,h=670,ratio=2;
   const canvas=makeCanvas(),panel=makeCanvas();
-  canvas.width=w*ratio;canvas.height=(h+212+rows.length*52)*ratio;
+  canvas.width=w*ratio;canvas.height=(h+212+listHeight)*ratio;
   const c=canvas.getContext('2d');
   c.scale(ratio,ratio);
   c.fillStyle=paper;c.fillRect(0,0,w,canvas.height/ratio);
@@ -248,32 +256,43 @@ export function renderDistrictSheet({map,items},active,page,makeCanvas=()=>docum
   const pageCount=Math.ceil(items.length/perSheet);
   text(c,sample?'排版示範':pageCount>1?'第 '+(page+1)+' / '+pageCount+' 張':'帶看物件',w-25,33,'#c1dbd9',14,650,'right');
   text(c,rows.length+' 間',w-25,65,'#ffd09b',25,800,'right');
-  const view=frameFor(rows,w,h,map.poi);
+  const view=districtFrame(rows,w,h,district);
   const groups=pinGroups(rows,view,w,h).map(g=>({...g,ids:g.ids.map(i=>i+start)}));
   const picked=active>=start&&active<end?active:start;
-  drawTourMap(panel,map,view,w,h,groups,items,picked,ratio,true);
+  drawTourMap(panel,district,view,w,h,groups,printable,picked,ratio,true);
   c.drawImage(panel,0,101,w,h);
   if(!groups.length)text(c,'本頁物件位置待確認',w/2,101+h/2,ink,20);
   const base=101+h;
   c.fillStyle='#e4ede5';c.fillRect(0,base,w,43);
   c.lineCap=c.lineJoin='round';
-  ['捷運','學校','公園','採買','醫療'].forEach((kind,i)=>{
-    symbol(c,kind,36+101*i,base+21);
-    text(c,kind,52+101*i,base+22,ink,14,650,'left');
+  const kinds=amenityKinds.filter(kind=>district.selected.some(p=>p.kind===kind));
+  kinds.forEach((kind,i)=>{
+    symbol(c,kind,32+84*i,base+21);
+    text(c,kind,48+84*i,base+22,ink,14,650,'left');
   });
-  line(c,[[527,base+21],[553,base+21]],colors.捷運,4);
-  text(c,'機捷',563,base+22,ink,14,700,'left');
+  text(c,'直線距離',w-24,base+22,ink,14,650,'right');
+  let top=base+43;
   rows.forEach((row,i)=>{
-    const a=base+69+i*52;
+    const a=top+25;
     circle(c,40,a,16,i+start===picked?coral:ink);
     text(c,String(start+i+1),40,a,'white',16,800);
     text(c,ellipsis(row.title,20),70,a,ink,18,750,'left');
     text(c,row.kind||'',468,a,'#58726f',14);
     if(row.price>0)text(c,row.price.toLocaleString('zh-TW')+' 萬',w-23,a,coral,19,800,'right');
-    line(c,[[23,a+26],[w-23,a+26]],'#d6dfd9',1);
+    row.places.forEach((p,j)=>{
+      const x=25+(j%2)*300,y=top+57+Math.floor(j/2)*29;
+      symbol(c,p.kind,x+10,y);
+      c.font=font(15);
+      let name=p.name;
+      while(c.measureText(name).width>181&&name.length>1)name=name.slice(0,-1);
+      text(c,name===p.name?name:name+'…',x+28,y,ink,15,650,'left');
+      text(c,distanceLabel(p.d),x+283,y,'#526968',14,600,'right');
+    });
+    top+=rowHeight(row);
+    line(c,[[23,top],[w-23,top]],'#d6dfd9',1);
   });
-  const y=base+rows.length*52+64;
-  text(c,'區位示意  ·  位置精度依各列標示，學校非指定學區。'+(sample?'  價格為模擬資料。':''),24,y,ink,13,600,'left');
+  const y=top+21;
+  text(c,'區位示意  ·  位置精度依各列標示，學校非指定學區。'+(sample?'  本圖為排版示範。':''),24,y,ink,13,600,'left');
   text(c,'林口台地生活地圖 · © OpenStreetMap contributors · 桃園市及新北市門牌資料（政府資料開放授權條款第 1 版）',24,y+23,'#54726e',10,500,'left');
   return canvas;
 }

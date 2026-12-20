@@ -1,7 +1,8 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
 import {MapPin,ExternalLink,RefreshCw,Copy,Plus,Minus,Download} from 'lucide-react';
-import {ATLAS,TOUR_ROOT,communityLink,geoLink,nearby,frameFor,pinGroups,tourRequest} from '../lib/tourAtlas';
+import {ATLAS,TOUR_ROOT,communityLink,geoLink,locationOptions,resolvePlaces,placeMap,districtFrame,distanceLabel,pinGroups,tourRequest} from '../lib/tourAtlas';
 import {drawTourMap,renderDistrictSheet,perSheet,mapNumber} from '../lib/tourCanvas';
+import AmenityPicker from './AmenityPicker';
 import './PropertyAtlas.css';
 
 function Overview({map,items,active,onSelect}){
@@ -14,7 +15,7 @@ function Overview({map,items,active,onSelect}){
     observer.observe(host.current);
     return ()=>observer.disconnect();
   },[]);
-  const view=useMemo(()=>pan||frameFor(items,w,h,map.poi),[pan,items,w,h,map.poi]);
+  const view=useMemo(()=>pan||districtFrame(items,w,h,map),[pan,items,w,h,map]);
   const groups=useMemo(()=>pinGroups(items,view,w,h),[items,view,w,h]);
   useEffect(()=>{
     if(typeof Path2D==='undefined')return;
@@ -84,12 +85,17 @@ function SheetExport({data,active}){
   </div>;
 }
 
-function TourView({data,internal}){
-  const {items,map}=data;
+function TourView({data,internal,guest,prefs,onChange,busy}){
+  const items=useMemo(()=>data.items.map((row,i)=>({
+    ...row,places:resolvePlaces(locationOptions(data.map.poi,row.xy),prefs[i])
+  })),[data,prefs]);
+  const map=useMemo(()=>placeMap(data.map,items),[data,items]);
   const [active,select]=useState(()=>Math.max(0,items.findIndex(i=>i.xy)));
+  const revision=JSON.stringify(prefs);
   const [focus,setFocus]=useState('');
   const item=items[active];
-  const places=useMemo(()=>nearby(map.poi,item?.xy),[map,item]);
+  const places=item.places;
+  const options=useMemo(()=>locationOptions(map.poi,item.xy),[map.poi,item.xy]);
   const link=focus||communityLink(item);
   const list=useRef(null);
   function choose(i){
@@ -107,11 +113,11 @@ function TourView({data,internal}){
       <a href={link} target="_blank" rel="noreferrer">另開地圖 <ExternalLink size={14}/></a>
     </div>
     {focus?<iframe title="林口台地生活地圖" className="ta-map" referrerPolicy="no-referrer" src={focus} allow="fullscreen"/>:
-      <Overview map={map} items={items} active={active} onSelect={choose}/>}
-    {!focus&&<div className="ta-legend">
-      <span>機場捷運</span><span>主要道路</span><span>公園</span><span>學校</span><span>採買</span>
-    </div>}
-    {!internal&&!focus&&items.some(row=>row.xy)&&<SheetExport key={active} data={data} active={active}/>}
+      <Overview key={revision} map={map} items={items} active={active} onSelect={choose}/>}
+    {!focus&&<div className="ta-legend"><span>機場捷運</span><span>主要道路</span></div>}
+    {!focus&&!guest&&!internal&&item.xy&&<AmenityPicker key={active} row={item} index={active} options={options} value={prefs[active]||{}} onChange={next=>onChange(active,next)} busy={busy}/>}
+    {internal&&!focus&&<p>生活機能已自動帶入。要更換地點或製作圖片，請點「分享給客人」。</p>}
+    {!internal&&!focus&&items.some(row=>row.xy)&&<SheetExport key={active+revision} data={{items,map}} active={active}/>}
     {items.length>1&&<p>點地圖編號或下方物件，可切換附近生活機能。重疊的編號可連點切換。</p>}
     <div className="ta-grid">
       <div ref={list} className="ta-list" aria-label="本次帶看清單">
@@ -125,9 +131,9 @@ function TourView({data,internal}){
         {item.conflict&&<p>社區資料有出入，暫不連結社區。</p>}
         {item.xy?<><p>{item.kind}附近的直線距離，非步行距離。點地點可看地圖。</p>
           <div className="ta-places">{places.map(p=><button type="button" key={p.kind} onClick={()=>show(geoLink(p.xy))}>
-            <span>{p.kind}</span><strong>{p.name}</strong><b>{p.d<1000?p.d+' 公尺':(p.d/1000).toFixed(1)+' 公里'}</b>
+            <span>{p.kind}</span><strong>{p.name}</strong><b>{distanceLabel(p.d)}</b>
           </button>)}</div>
-          {!places.length&&<p>附近暫無可核對的地點。</p>}</>:<p>{item.unavailable?'這間物件已停止銷售。':'此處尚無可核對的點位，請向業務確認。'}</p>}
+          {!places.length&&<p>這間目前沒有顯示生活機能。</p>}</>:<p>{item.unavailable?'這間物件已停止銷售。':'此處尚無可核對的點位，請向業務確認。'}</p>}
         <div className="ta-tools">
           {item.community&&<button type="button" onClick={()=>show(communityLink(item))}>查看社區</button>}
           {item.xy&&<button type="button" onClick={()=>show(geoLink(item.xy))}>查看{item.kind}</button>}
@@ -142,7 +148,15 @@ function TourView({data,internal}){
 export default function PropertyAtlas({properties,user,agid,token,onLink,tourUrl,internal=false}){
   const [exact,setExact]=useState(internal),[version,refresh]=useState(0);
   const [data,setData]=useState(null),[error,setError]=useState('');
+  const [prefs,setPrefs]=useState({});
   const url=tourUrl;
+  function editPlaces(i,row){
+    const next={...prefs};
+    if(Object.keys(row).length)next[i]=row;else delete next[i];
+    setPrefs(next);
+    if(url)onLink?.('');
+    setFeedback(url?'已更新地點，請重新建立連結。舊連結仍保留原設定。':'');
+  }
   const [busy,setBusy]=useState(false),[feedback,setFeedback]=useState('');
   const key=JSON.stringify(properties?.map(p=>p.id)||[]);
   const guest=token!==undefined;
@@ -160,7 +174,7 @@ export default function PropertyAtlas({properties,user,agid,token,onLink,tourUrl
   async function share(){
     setBusy(true);setFeedback('');
     try{
-      const {token:newToken}=await tourRequest('tour',user,{ids:JSON.parse(key),agid,exact});
+      const {token:newToken}=await tourRequest('tour',user,{ids:JSON.parse(key),agid,exact,...(Object.keys(prefs).length?{amenities:prefs}:{})});
       if(!alive.current)return;
       const next=TOUR_ROOT+newToken;
       onLink?.(next);setFeedback('已加入分享文字。可回到上方複製整段訊息。');
@@ -177,6 +191,6 @@ export default function PropertyAtlas({properties,user,agid,token,onLink,tourUrl
       {data&&!data.items.some(i=>i.xy)&&<p>所選物件都沒有可核對的點位，請檢查地址或改用下方路段位置圖。</p>}
       {feedback&&<p role="status">{feedback}</p>}
     </div>}
-    {error?<p role="alert">{error}　<a href={ATLAS} target="_blank" rel="noreferrer">開啟生活地圖 ↗</a></p>:!data?<p role="status">正在讀取社區和生活機能…</p>:<TourView data={data} internal={internal}/>}
+    {error?<p role="alert">{error}　<a href={ATLAS} target="_blank" rel="noreferrer">開啟生活地圖 ↗</a></p>:!data?<p role="status">正在讀取社區和生活機能…</p>:<TourView data={data} internal={internal} guest={guest} busy={busy} prefs={guest?data.amenities||{}:prefs} onChange={editPlaces}/>}
   </div>;
 }

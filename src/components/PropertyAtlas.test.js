@@ -49,3 +49,34 @@ test('區位圖是預設頁面，業務內部檢視不直接提供門牌圖片�
   expect(host.querySelector('.ta-export button').textContent).toBe('製作區位圖');
   expect(host.querySelector('.ta-legend').textContent).toContain('機場捷運');
 });
+
+test('每間獨立選擇、隱藏及恢復自動。調整時移除先前分享網址',async()=>{
+  const onLink=jest.fn(),user={getIdToken:async()=>'auth'};
+  const mockData={...data,map:{poi:[...data.map.poi,['文青國中小',10,200,'地標']]}};
+  global.fetch.mockImplementation(async url=>({ok:true,json:async()=>url.endsWith('=tour')?{token}:mockData}));
+  const props={properties:['a','b','c'].map(id=>({id})),onLink,user};
+  await act(async()=>root.render(<PropertyAtlas {...props} tourUrl="old"/>));
+  const hit=(selector,str)=>act(()=>[...host.querySelectorAll(selector+' button')].find(b=>b.textContent.includes(str)).click());
+  hit('.ta-categories','學校');
+  hit('.ta-options','文青國中小');
+  expect(onLink).toHaveBeenCalledWith('');
+  expect(host.querySelector('.ta-places').textContent).toContain('文青國中小');
+  await act(async()=>root.render(<PropertyAtlas {...props}/>));
+  hit('.ta-categories','採買');
+  hit('.ta-choice','隱藏採買');
+  expect(host.querySelector('.ta-places').textContent).not.toContain('全聯');
+  hit('.ta-list','第二間');
+  expect(host.querySelector('.ta-places').textContent).toContain('樂善國小');
+  expect(host.querySelector('.ta-places').textContent).toContain('全聯');
+  await act(async()=>host.querySelector('.ta-primary').click());
+  expect(JSON.parse(global.fetch.mock.calls[1][1].body).amenities).toEqual({0:{學校:'10,200|文青國中小',採買:false}});
+  hit('.ta-list','第一間');hit('.ta-picker','恢復自動');
+  expect(host.querySelector('.ta-places').textContent).toContain('樂善國小');
+});
+
+test('客人依照儲存的地點選項瀏覽，無編輯控制',async()=>{
+  global.fetch.mockImplementation(async()=>({ok:true,json:async()=>({...data,amenities:{0:{學校:false}}})}));
+  await act(async()=>root.render(<PropertyAtlas token={token}/>));
+  expect(host.querySelector('.ta-picker')).toBeNull();
+  expect(host.querySelector('.ta-places').textContent).not.toContain('樂善國小');
+});

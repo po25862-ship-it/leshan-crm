@@ -67,6 +67,24 @@ function listing(p,points,exact,agid,bounds=[-11950,-10800,8400,6750]){
     xy:inside?xy:null,kind:inside?(precise?'門牌位置':center?'社區位置':'路段示意'):'位置待確認',
     conflict,link:official?official+(agid?'?agid='+agid:''):''};
 }
+// Only explicit overrides are stored. Default choices follow the live public atlas.
+function checkedPreferences(value,count){
+  if(value===undefined)return {};
+  const invalid=()=>fail(400,'生活機能選項有誤，請重新選擇。');
+  if(!value||typeof value!=='object'||Array.isArray(value))throw invalid();
+  const prefs={};
+  for(const [index,choices] of Object.entries(value)){
+    if(!/^(0|[1-9][0-9]?)$/.test(index)||Number(index)>=count||!choices||typeof choices!=='object'||Array.isArray(choices))throw invalid();
+    const row={};
+    for(const [kind,key] of Object.entries(choices)){
+      if(!['捷運','學校','公園','採買','醫療','餐飲'].includes(kind))throw invalid();
+      if(key!==false&&(typeof key!=='string'||key.length>200||!/^-?[0-9.]+,-?[0-9.]+[|].+$/.test(key)))throw invalid();
+      row[kind]=key;
+    }
+    prefs[index]=row;
+  }
+  return prefs;
+}
 function createAtlasHandler({getAdmin,authenticate,fetcher=fetch,now=Date.now}){
   return async function handle(req,res){
     res.setHeader('Cache-Control','private, no-store');
@@ -74,14 +92,14 @@ function createAtlasHandler({getAdmin,authenticate,fetcher=fetch,now=Date.now}){
     try{
       const view=req.query.view;
       const send=body=>res.status(200).json(body);
-      let ids,agid,exact;
+      let ids,agid,exact,amenities={};
       if(req.method==='GET'&&view==='tour'){
         const token=req.query.token;
         if(typeof token!=='string'||!/^[-_a-zA-Z0-9]{24}$/.test(token))throw fail(404,'地圖連結無效。');
         const snap=await getAdmin().firestore.collection('propertyMapShares').doc(token).get();
         const tour=snap.data();
         if(!tour||!Number.isFinite(tour.expiresAt)||tour.expiresAt<=now())throw fail(410,'分享連結已失效，請聯絡業務重新提供。');
-        ({ids,agid,exact}=tour);
+        ({ids,agid,exact,amenities={}}=tour);
       }else if(req.method==='POST'&&['preview','tour'].includes(view)){
         const {uid}=await authenticate(req);
         const db=getAdmin().firestore;
@@ -91,9 +109,10 @@ function createAtlasHandler({getAdmin,authenticate,fetcher=fetch,now=Date.now}){
         exact=req.body.exact===true;
         agid=/^\d{1,12}$/.test(req.body.agid||'')?String(req.body.agid):'';
         if(view==='tour'){
+          amenities=checkedPreferences(req.body.amenities,ids.length);
           const token=randomBytes(18).toString('base64url');
           const expiresAt=now()+expireAfter;
-          await db.collection('propertyMapShares').doc(token).create({ids,exact,agid,expiresAt,ownerUid:uid});
+          await db.collection('propertyMapShares').doc(token).create({ids,exact,agid,expiresAt,ownerUid:uid,amenities});
           return send({token,expiresAt});
         }
       }else throw fail(405,'不支援的地圖操作。');
@@ -101,7 +120,8 @@ function createAtlasHandler({getAdmin,authenticate,fetcher=fetch,now=Date.now}){
       const [records,source]=await Promise.all([db.getAll(...ids.map(id=>db.collection('properties').doc(id))),readAtlas(fetcher)]);
       const {points,...map}=source;
       const items=records.map(s=>listing(s.data(),points,exact,agid,map.bounds));
-      return send({items,map});
+      const visible=Object.fromEntries(Object.entries(amenities).filter(([index])=>items[index]?.xy));
+      return send({items,map,amenities:visible});
     }catch(error){
       const code=error.statusCode||503;
       return res.status(code).json({error:code===401?'請先登入 CRM。':code<500?error.message:'生活地圖暫時無法載入，請重試。'});

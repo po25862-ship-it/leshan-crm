@@ -32,3 +32,11 @@ test('多張匯出不重新編號也不混入前頁物件',()=>{
     expect(writes).not.toContain('物件0');
   }finally{global.Path2D=old;}
 });
+
+test('每間只列最近一處，排除動物醫院及超出範圍的地點，指定選擇不隨圖資排序變動',()=>{
+  const {nearby}=require('./tourAtlas');
+  const poi=[['公園一',100,1,'地標'],['公園二',40,3,'地標'],['動物醫院',23,21,'醫藥'],['診所',50,0,'醫藥'],['遠國小',2600,0,'地標'],['A7',3000,0,'捷運']];
+  expect(nearby(poi,[0,0]).map(p=>p.name)).toEqual(['A7','公園二','診所']);
+  expect(nearby([...poi].reverse(),[0,0],{公園:'100,1|公園一',醫療:false}).map(p=>p.name)).toEqual(['A7','公園一']);
+  expect(nearby(poi,null)).toEqual([]);
+});

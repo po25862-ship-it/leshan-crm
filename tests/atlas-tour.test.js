@@ -25,7 +25,7 @@ test('door matching requires district and exact number, distinguishes subnumbers
   assert.equal(listing({...p,title:'華亞三路39巷9號'},points,false).title,'新潤翡麗');
 });
 test('only staff create, random share token reads live selected listings in order, expires',async()=>{
-  const shares={},properties={b:p,a:{title:'第二間',address:'林口區文化一路'},c:{title:'excluded'}};
+  const shares={},properties={b:p,a:{title:'第二間',address:'桃園市龜山區華亞三路39巷9號'},c:{title:'excluded'}};
   const firestore={collection:name=>({doc:id=>({id,create:async data=>{shares[id]=data},get:async()=>({exists:id==='staff',data:()=>shares[id]})})}),getAll:async(...refs)=>refs.map(({id})=>({data:()=>properties[id]}))};
   const fetcher=async url=>({ok:true,text:async()=>url.endsWith('/geo.js')?'const A='+JSON.stringify({pts:points})+';':url.endsWith('shops.js')?'const SHOPS=[];':'const regionData={"labels":[["路",0,1]],"paths":{"primary":[]},"places":[]};'});
   let clock=0;
@@ -49,7 +49,14 @@ test('only staff create, random share token reads live selected listings in orde
   assert.equal(guest.body.items[0].kind,'社區位置');
   assert.deepEqual(guest.body.items.map(x=>x.title),['三房','第二間']);
   assert.doesNotMatch(JSON.stringify(guest.body),/staff|excluded|secret|private|never|巷|樓|579/);
+  const amenities={0:{醫療:false,公園:'120,240|環保公園'},1:{學校:false}};
+  const manual=(await call('POST',q,{...body,amenities})).body;
+  const customer=()=>call('GET',{...q,token:manual.token});
+  assert.deepEqual((await customer()).body.amenities,amenities);
+  assert.equal((await call('POST',q,{...body,amenities:{2:{醫療:false}}})).code,400);
+  assert.equal((await call('POST',q,{...body,amenities:{0:{地址:'private'}}})).code,400);
   properties.b={...p,totalPrice:1200};properties.a.status='sold';
+  assert.deepEqual((await customer()).body.amenities,{0:amenities[0]});
   const live=(await read()).body.items;
   assert.equal(live[0].price,1200);
   assert.deepEqual(live[1],{title:'已停止銷售',unavailable:true});
