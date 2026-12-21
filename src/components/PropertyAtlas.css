@@ -37,7 +37,7 @@
 .ta-life{min-width:0;padding:4px}
 .ta-life h4{font-size:18px}
 .ta-places{display:grid;margin-bottom:12px}
-.ta-places button{display:grid;grid-template-columns:42px 1fr auto;gap:8px;padding:9px 0;border:0;border-radius:0;border-bottom:1px solid #e6ece7}
+.ta-places button{display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:8px;padding:9px 0;border:0;border-radius:0;border-bottom:1px solid #e6ece7}
 .ta-places button span{background:#e8f2eb;color:#2c5949;padding:3px;border-radius:5px;font-size:13px}
 .ta-places button b{font-size:14px}
 .ta-source{font-size:12px;color:#6a766e;margin-top:13px}

@@ -136,3 +136,15 @@ test('主檔只補未指定的類別，共用與隱藏優先，分享只含當�
   await hit('.ta-picker','恢復自動');
   expect(host.querySelector('.ta-places').textContent).toMatch(/文青國中小.*全聯/);
 });
+
+test('有交流道時可同時帶入機捷，待確認的市場只提示同事',async()=>{
+  const matches={交流道:['-757,-884|國1林口A交流道'],捷運:['950,1846|A7 體育大學站']};
+  const preview={items:[{...data.items[0],masterAmenities:{matches,unmatched:['A7讚市場']}}],
+    map:{poi:[...data.map.poi,['國1林口A交流道',-757,-884,'交通'],['A7 體育大學站',950,1846,'捷運']]}};
+  global.fetch.mockImplementation(async(url)=>({ok:true,json:async()=>url.endsWith('=tour')?{token}:preview}));
+  await act(async()=>root.render(<PropertyAtlas user={{getIdToken:async()=>'auth'}} properties={[{id:'a'}]}/>));
+  expect(host.querySelector('.ta-places').textContent).toMatch(/體育大學站.*國1林口A交流道/);
+  expect(host.querySelector('.ta-unmatched').textContent).toContain('尚未確認開業');
+  await act(async()=>host.querySelector('.ta-primary').click());
+  expect(JSON.parse(global.fetch.mock.calls[1][1].body).amenities).toEqual({0:{交流道:matches.交流道[0],捷運:matches.捷運[0]}});
+});

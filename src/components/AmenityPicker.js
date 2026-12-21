@@ -27,11 +27,11 @@ export default function AmenityPicker({row,index,options,value,onChange,onSave,s
       <button type="button" disabled={busy||!custom} onClick={()=>{onChange({});setKind('');setSearch('');}}>{custom?'恢復自動':'自動帶入中'}</button>
     </div>
     <p>{hasShared&&!changed?'已套用店內共用設定。':'點下方類別可更換或隱藏地點。'}未指定時優先帶入社區主檔，再依{row.kind}推薦附近地點。</p>
-    {master?.unmatched?.length>0&&<p className="ta-unmatched">主檔尚未定位（僅同事可見）　{master.unmatched.join('、')}</p>}
+    {master?.unmatched?.length>0&&<p className="ta-unmatched">主檔尚未定位（僅同事可見）　{master.unmatched.map(name=>name==='A7讚市場'?'A7讚市場（尚未確認開業）':/^(A7\s*)?滯洪池公園$/.test(name)?name+'（缺公滯編號）':name).join('、')}</p>}
     <div className="ta-categories">
       {amenityKinds.map(label=>{
         const place=row.places.find(p=>p.kind===label);
-        if(label==='公車'&&!suggestions[label]&&value[label]===undefined&&shared[label]===undefined)return null;
+        if((label==='公車'||label==='交流道')&&!suggestions[label]&&value[label]===undefined&&shared[label]===undefined)return null;
         const state=value[label]===false?'已隱藏':value[label]?place?(value[label]===shared[label]?'共用':'自選'):'地點已變動':
           suggestions[label]?.includes(place?.id)?'主檔':'附近';
         return <button type="button" key={label} disabled={busy} aria-expanded={label===kind} onClick={()=>{setKind(kind===label?'':label);setSearch('');setLimit(15);}}>
@@ -54,7 +54,7 @@ export default function AmenityPicker({row,index,options,value,onChange,onSave,s
           <span>{p.name}{suggestions[kind]?.includes(p.id)&&<small> · 主檔</small>}</span><small>{distanceLabel(p.d)}</small>
         </button>)}
         {matches.length>limit&&<button type="button" onClick={()=>setLimit(limit+15)}>顯示更多地點</button>}
-        {!matches.length&&<p>在{kind==='捷運'?' 8 ':' 2.5 '}公里內找不到符合的地點。</p>}
+        {!matches.length&&<p>附近找不到符合的地點。</p>}
       </div>
     </div>}
     {profile?<div className="ta-community">

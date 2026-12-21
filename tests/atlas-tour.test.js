@@ -138,3 +138,24 @@ test('master entries resolve in field order, match A7 aliases, and keep unmatche
   assert.ok(masterKeys('知森堂森木').includes('森木'));
   assert.ok(masterKeys('名軒快樂家').includes('名軒'));
 });
+
+test('A7 reviewed map points preserve exact branches and distinguish generic names from verified locations',async()=>{
+  const {readAtlas}=require('../api/_lib/atlas-tour');
+  const {matchAmenities}=require('../api/_lib/atlas-master');
+  const {locationOptions}=require('../src/lib/tourAmenityOptions');
+  const fetcher=async url=>({ok:true,text:()=>url.endsWith('/geo.js')?'const A='+JSON.stringify({pts:points})+';':url.endsWith('shops.js')?'const SHOPS=[];':'const regionData={"labels":[["路",0,1]],"paths":{"primary":[]},"places":[]};'});
+  const {poi}=await readAtlas(fetcher);
+  const opts=locationOptions([...poi,['桃園市立大崗國民中學',-509,718,'地標'],['郵園公園',1624,1095,'地標'],
+    ['全聯 文青店',1168,1994,'購物'],['全聯長慶三街',833,247,'購物'],['樂家康超市',1057,1944,'購物'],
+    ['蝦皮店到店 龜山樂善智取店',679,1120,'購物'],['龜山黃昏市場',-1723,433,'購物']],[1323,631]);
+  const {matches,unmatched}=matchAmenities({school:'大崗國中',park:'郵政物流園區形象公園、公滯5、公滯7、滯洪池公園',
+    market:'全聯龜山文青店、全聯龜山長慶店、蝦皮、家樂福、龜山黃昏市場、A7讚市場',transport:'林口交流道、國道一號、林口B交流道'},opts);
+  const names=kind=>matches[kind].map(id=>id.split('|')[1]);
+  assert.deepEqual(names('學校'),['桃園市立大崗國民中學']);
+  assert.deepEqual(names('公園'),['郵園公園','公滯5','公滯7']);
+  assert.deepEqual(names('採買'),['全聯 文青店','全聯長慶三街','蝦皮店到店 龜山樂善智取店','樂家康超市','龜山黃昏市場']);
+  assert.deepEqual(names('交流道'),['國1林口A交流道']);
+  assert.deepEqual(unmatched,['滯洪池公園','A7讚市場','國道一號','林口B交流道']);
+  assert.deepEqual(matchAmenities({transport:'國道一號'},opts,'智匯學').matches.交流道,matches.交流道);
+  for(const o of opts.filter(p=>/蝦皮|公滯|交流道|黃昏市場|大崗/.test(p.name)))assert.ok(o.optIn);
+});

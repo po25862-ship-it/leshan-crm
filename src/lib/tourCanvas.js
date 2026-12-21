@@ -4,7 +4,7 @@ import {amenityKinds,distanceLabel,districtFrame,nearby,pinGroups,placeMap} from
 const ink='#173d49',coral='#c8412c',paper='#fcfaf2';
 const surfaces={industrial:'#dce4e5',retail:'#ffe0c3',hospital:'#f7c7c3',block:'#e7e1d3',community:'#e9d8bf',school:'#f9dda0',grass:'#b4dbaf',wood:'#a5d1ae',water:'#9ad5df'};
 const roads={waterway:[2,'#90ccdc'],minor:[2.2,'#fff'],tertiary:[4.5,'#fff'],secondary:[8,'#fabe7a'],primary:[12,'#ec8b53'],motorway:[11,'#466975']};
-const colors={'捷運':'#76428e','學校':'#ae6914','公園':'#247552','採買':'#087a85','醫療':'#b5455d','餐飲':'#9b502e','公車':'#26608a'};
+const colors={'捷運':'#76428e','學校':'#ae6914','公園':'#247552','採買':'#087a85','醫療':'#b5455d','餐飲':'#9b502e','公車':'#26608a','交流道':'#315772'};
 const face='"PingFang TC","Microsoft JhengHei","Heiti TC",sans-serif';
 const shapes=new WeakMap();
 const font=(px,bold=650)=>bold+' '+px+'px '+face;
@@ -96,6 +96,9 @@ function symbol(c,kind,x,y){
   }else if(kind==='餐飲'){
     stroke([-5,-1],[5,-1],[3,3],[-3,3],[-5,-1]);stroke([-2,5],[2,5]);
     stroke([-2,-5],[-2,-3]);stroke([2,-5],[2,-3]);
+  }else if(kind==='交流道'){
+    stroke([-5,5],[-2,-5]);stroke([5,5],[2,-5]);
+    stroke([0,4],[0,1]);stroke([0,-2],[0,-4]);
   }else if(kind==='公車'){
     box(c,-5,-5,10,9,2,'white');box(c,-4,-4,8,4,1,color);
     circle(c,-3,4,1.4,'white');circle(c,3,4,1.4,'white');
@@ -269,9 +272,10 @@ export function renderDistrictSheet({map,items},active,page,makeCanvas=()=>docum
   c.fillStyle='#e4ede5';c.fillRect(0,base,w,43);
   c.lineCap=c.lineJoin='round';
   const kinds=amenityKinds.filter(kind=>district.selected.some(p=>p.kind===kind));
+  const legendStep=kinds.length>7?64:74;
   kinds.forEach((kind,i)=>{
-    symbol(c,kind,32+74*i,base+21);
-    text(c,kind,48+74*i,base+22,ink,14,650,'left');
+    symbol(c,kind,32+legendStep*i,base+21);
+    text(c,kind,48+legendStep*i,base+22,ink,14,650,'left');
   });
   text(c,'直線距離',w-24,base+22,ink,14,650,'right');
   let top=base+43;

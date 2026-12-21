@@ -1,6 +1,7 @@
-const amenityKinds=['捷運','學校','公園','採買','醫療','餐飲','公車'];
+const amenityKinds=['捷運','學校','公園','採買','醫療','餐飲','公車','交流道'];
 function category(name,type){
   if(type==='交通'&&/^公車\s/.test(name))return '公車';
+  if(type==='交通'&&/交流道$/.test(name))return '交流道';
   if(type==='捷運')return '捷運';
   if(type==='地標'&&/國小|國中|高中|高職|國民小學|大學$/.test(name))return '學校';
   if(type==='地標'&&/公園|水園|滯洪池/.test(name))return '公園';
@@ -17,16 +18,20 @@ function locationOptions(poi,point){
   for(const [name,x,y,type] of poi){
     if(!name||!Number.isFinite(x)||!Number.isFinite(y))continue;
     // Opt-in points must not displace supermarkets or parks on existing automatic maps.
-    const extra=type==='購物'&&/^(全家|7-ELEVEN)/i.test(name)?'採買':
+    const extra=type==='地標'&&/國民中學$/.test(name)?'學校':
+      (type==='購物'||type==='服務')&&/^蝦皮店到店/.test(name)?'採買':
+      type==='購物'&&/^(全家|7-ELEVEN)/i.test(name)?'採買':
       type==='地標'&&/^公滯\d+$/.test(name)?'公園':'';
     const kind=category(name,type)||extra;
     if(!kind)continue;
     const d=Math.hypot(x-cx,y-cy);
-    if(d>(kind==='捷運'?8000:2500))continue;
+    // Only explicit selections may use regional landmarks outside the local radius.
+    const radius=kind==='捷運'||kind==='交流道'?8000:name==='龜山黃昏市場'?3500:2500;
+    if(d>radius)continue;
     const id=x+','+y+'|'+name;
     if(seen.has(id))continue;
     seen.add(id);
-    options.push({id,name,kind,d:Math.round(d),xy:[x,y],optIn:!!extra||kind==='公車'});
+    options.push({id,name,kind,d:Math.round(d),xy:[x,y],optIn:!!extra||kind==='公車'||kind==='交流道'||(d>2500&&kind!=='捷運')});
   }
   return options.sort((a,b)=>a.d-b.d||a.id.localeCompare(b.id));
 }

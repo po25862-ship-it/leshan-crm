@@ -32,12 +32,23 @@ async function data(fetcher,path,name){
   return JSON.parse(text.slice(offset+1).replace(/;$/,''));
 }
 const hubs=[['A7 體育大學站',950,1846],['A8 長庚醫院站',-525,-274],['A9 林口站',-1470,-862]];
+// Reference points, not walking entrances. Use the same projection as geoLink.
+// Water Resources Agency, 桃園市水災保全計畫 DR0-305/307. 林口A uses the 文化一路
+// junction (C000032), not the 文化北路 ramps of 林口B.
+function referencePoint(name,lon,lat,type){
+  return [name,Math.round((lon-121.376)*100935),Math.round((25.058-lat)*110770),type];
+}
+const landmarks=[
+  referencePoint('公滯5',121.37808,25.04621,'地標'),
+  referencePoint('公滯7',121.3874,25.0443,'地標'),
+  referencePoint('國1林口A交流道',121.3685,25.06598,'交通')
+];
 const valid=p=>p&&typeof p.n==='string'&&Number.isFinite(p.x)&&Number.isFinite(p.y);
 async function readAtlas(fetcher=fetch){
   const [geo,region,shops,art]=await Promise.all([data(fetcher,'geo.js','A'),data(fetcher,'linkou-data.js','regionData'),data(fetcher,'shops.js','SHOPS').catch(()=>[]),data(fetcher,'scene-data.js','streetArt').catch(()=>null)]);
   if(!geo.pts?.length||!region.paths?.primary||!region.labels?.length)throw Error('atlas format');
   const points=geo.pts.filter(valid);
-  const poi=[...hubs.map(([n,x,y])=>[n,x,y,'捷運']),...points.filter(p=>p.k!=='捷運').map(p=>[p.n,p.x,p.y,p.k]),
+  const poi=[...landmarks,...hubs.map(([n,x,y])=>[n,x,y,'捷運']),...points.filter(p=>p.k!=='捷運').map(p=>[p.n,p.x,p.y,p.k]),
     ...shops.filter(valid).map(p=>[p.n,p.x,p.y,p.k||'購物']),...region.places.map(([name,x,y,k])=>[name,x,y,k])];
   // The regional label layer omits the inset around A7.
   const local=(geo.street||[]).filter(([name])=>geo.major?.slice(0,18).includes(name));
