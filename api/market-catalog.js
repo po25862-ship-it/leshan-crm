@@ -8,9 +8,11 @@ const { createGuishanMatcher } = require('./_lib/guishan-doorplates');
 const { loadGuishanRealPrice } = require('./_lib/guishan-real-price');
 const { currentAvailability, missingFromComparableSnapshot, probeListings, reviewEntry } = require('./_lib/guishan-availability');
 const { diffCatalog, eventFor, reconcilePartial } = require('./_lib/guishan-patrol-model');
-const { changePatrolWorkbench, readPatrolTimeline, readPatrolWorkbench, writePatrolEvents } = require('./_lib/guishan-patrol-workbench');
+const { changePatrolWorkbench, readPatrolEvents, readPatrolTimeline, readPatrolWorkbench, writePatrolEvents } = require('./_lib/guishan-patrol-workbench');
 
 const autoCheckInterval = 5 * 60 * 1000;
+const exportDays = 30;
+const exportSummaryLength = 800;
 const maxUncompressedBytes = 5_000_000;
 
 const sourceHosts = {
@@ -272,6 +274,20 @@ async function readCatalogAvailability(doc, listings) {
   return { active: [...live.values()], pending };
 }
 
+// 市場開發系統（另一個 Firebase 專案）的本機程式唯讀匯出：目前批次、下架待確認、近 30 天巡查異動。
+// 只讀：不觸發同步、不查核原始刊登頁、不寫入任何資料。金鑰 MARKET_DEV_EXPORT_SECRET（Authorization: Bearer）。
+async function exportCatalog(db, now = Date.now()) {
+  const doc = db.collection('marketCatalogs').doc('guishan');
+  const current = (await doc.get()).data();
+  const { active, pending } = await readCatalogAvailability(doc, readProperties(current));
+  const trim = (listing) => ({ ...listing, summary: (listing.summary || '').slice(0, exportSummaryLength) });
+  return {
+    scanStatus: 'complete', snapshotAt: current?.snapshotAt || null,
+    properties: active.map(trim), availabilityReview: pending.map(trim),
+    events: await readPatrolEvents(doc, now - exportDays * 24 * 60 * 60 * 1000),
+  };
+}
+
 function matchesCron(request, secret) {
   if (request.method !== 'GET' || !secret || typeof request.headers?.authorization !== 'string') return false;
   const provided = Buffer.from(request.headers.authorization);
@@ -313,6 +329,10 @@ function createHandler({
     }
     try {
       const env = config();
+      if (req.query?.export !== undefined) {
+        if (req.query.export !== 'market-dev' || !matchesCron(req, env.MARKET_DEV_EXPORT_SECRET)) throw fail(401, 'export_unauthorized');
+        return res.status(200).json(await exportCatalog(getDb()));
+      }
       const notified = matchesCron(req, env.GUISHAN_CATALOG_NOTIFY_SECRET);
       const unattended = notified || matchesCron(req, env.CRON_SECRET);
       const user = unattended ? null : await authenticate(req);

@@ -225,4 +225,4 @@ async function changePatrolWorkbench(input) {
   throw message(400, '巡查操作格式有誤。');
 }
 
-module.exports = { changePatrolWorkbench, readPatrolTimeline, readPatrolWorkbench, writePatrolEvents };
+module.exports = { changePatrolWorkbench, readPatrolEvents: readEvents, readPatrolTimeline, readPatrolWorkbench, writePatrolEvents };
