@@ -5,7 +5,10 @@ export default function AmenityPicker({row,index,options,value,onChange,onSave,s
   const [kind,setKind]=useState('');
   const [search,setSearch]=useState('');
   const [limit,setLimit]=useState(15);
-  const matches=options.filter(p=>p.kind===kind&&p.name.toLowerCase().includes(search.trim().toLowerCase()));
+  const master=row.masterAmenities;
+  const suggestions=master?.matches||{};
+  const priority=id=>suggestions[kind]?.includes(id)?0:1;
+  const matches=options.filter(p=>p.kind===kind&&p.name.toLowerCase().includes(search.trim().toLowerCase())).sort((a,b)=>priority(a.id)-priority(b.id));
   function choose(key){
     const next={...value};
     if(key===undefined)delete next[kind];else next[kind]=key;
@@ -23,14 +26,17 @@ export default function AmenityPicker({row,index,options,value,onChange,onSave,s
       <strong>{index+1}　{row.community||row.title} · 生活機能</strong>
       <button type="button" disabled={busy||!custom} onClick={()=>{onChange({});setKind('');setSearch('');}}>{custom?'恢復自動':'自動帶入中'}</button>
     </div>
-    <p>{hasShared&&!changed?'已套用店內共用設定。':'點下方類別可更換或隱藏地點。'}未指定的類別會依{row.kind}自動選最近一處。</p>
+    <p>{hasShared&&!changed?'已套用店內共用設定。':'點下方類別可更換或隱藏地點。'}未指定時優先帶入社區主檔，再依{row.kind}推薦附近地點。</p>
+    {master?.unmatched?.length>0&&<p className="ta-unmatched">主檔尚未定位（僅同事可見）　{master.unmatched.join('、')}</p>}
     <div className="ta-categories">
       {amenityKinds.map(label=>{
         const place=row.places.find(p=>p.kind===label);
-        const state=value[label]===false?'已隱藏':value[label]?place?(value[label]===shared[label]?'共用':'自選'):'地點已變動':'';
+        if(label==='公車'&&!suggestions[label]&&value[label]===undefined&&shared[label]===undefined)return null;
+        const state=value[label]===false?'已隱藏':value[label]?place?(value[label]===shared[label]?'共用':'自選'):'地點已變動':
+          suggestions[label]?.includes(place?.id)?'主檔':'附近';
         return <button type="button" key={label} disabled={busy} aria-expanded={label===kind} onClick={()=>{setKind(kind===label?'':label);setSearch('');setLimit(15);}}>
           <span>{label}<small>{place&&state?state:'⌄'}</small></span>
-          <strong>{place?.name||state||'附近無資料'}</strong>
+          <strong>{place?.name||(state==='附近'?'附近無資料':state)}</strong>
           {place&&<small>{distanceLabel(place.d)}</small>}
         </button>;
       })}
@@ -38,14 +44,14 @@ export default function AmenityPicker({row,index,options,value,onChange,onSave,s
     {kind&&<div className="ta-choice">
       <div className="ta-pick-head">
         <strong>選擇{kind}</strong>
-        <button type="button" disabled={busy} onClick={()=>choose(undefined)}>自動選最近</button>
+        <button type="button" disabled={busy} onClick={()=>choose(undefined)}>{suggestions[kind]?'依社區主檔':'自動選最近'}</button>
         <button type="button" disabled={busy} onClick={()=>choose(false)}>隱藏{kind}</button>
         <button type="button" onClick={()=>setKind('')}>收起</button>
       </div>
       <input type="search" aria-label={'搜尋'+kind} placeholder={'搜尋'+kind+'名稱'} value={search} onChange={e=>{setSearch(e.target.value);setLimit(15);}} onKeyDown={e=>{if(e.key==='Enter')e.preventDefault();}}/>
       <div key={kind+search} className="ta-options">
         {matches.slice(0,limit).map(p=><button type="button" key={p.id} disabled={busy} aria-pressed={row.places.some(place=>place.id===p.id)} onClick={()=>choose(p.id)}>
-          <span>{p.name}</span><small>{distanceLabel(p.d)}</small>
+          <span>{p.name}{suggestions[kind]?.includes(p.id)&&<small> · 主檔</small>}</span><small>{distanceLabel(p.d)}</small>
         </button>)}
         {matches.length>limit&&<button type="button" onClick={()=>setLimit(limit+15)}>顯示更多地點</button>}
         {!matches.length&&<p>在{kind==='捷運'?' 8 ':' 2.5 '}公里內找不到符合的地點。</p>}

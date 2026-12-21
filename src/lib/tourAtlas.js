@@ -13,7 +13,7 @@ export function resolvePlaces(options,prefs={}){
   return amenityKinds.map(kind=>{
     const id=prefs[kind];
     if(id===false)return null;
-    const match=options.find(p=>p.kind===kind&&(!id||id===p.id));
+    const match=options.find(p=>p.kind===kind&&(id?id===p.id:!p.optIn));
     return match&&{...match,manual:!!id};
   }).filter(Boolean);
 }

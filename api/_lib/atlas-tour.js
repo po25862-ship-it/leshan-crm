@@ -2,6 +2,7 @@ const { randomBytes } = require('node:crypto');
 const {communityKey}=require('../../src/lib/propertySurveyCommunities');
 const {caseId,OWNER_UID}=require('./property-survey-service');
 const {amenityKinds,locationOptions}=require('../../src/lib/tourAmenityOptions');
+const {masterKeys,attachMaster}=require('./atlas-master');
 const { matchProperty } = require('./atlas-address');
 const { officialPropertyUrl,publicPropertyAddress } = require('./public-property-map');
 const { normalizeCaseAddress }=require('../../src/lib/taiwanAddress');
@@ -91,17 +92,23 @@ function checkedPreferences(value,count){
 // Keyed like the store's community master, with independent permissions and revisions.
 const profileId=row=>row.xy&&row.community&&!row.conflict?caseId(communityKey(row.community)):null;
 const profileRef=(db,id)=>db.collection('propertyMapCommunityDefaults').doc(id);
-async function addCommunityDefaults(db,items){
+async function addCommunityDefaults(db,items,poi){
   const ids=[...new Set(items.map(profileId).filter(Boolean))];
   if(!ids.length)return;
-  const docs=await db.getAll(...ids.map(id=>profileRef(db,id)));
+  const keys=[...new Set(items.filter(profileId).flatMap(row=>masterKeys(row.community)))];
+  const docs=await db.getAll(...ids.map(id=>profileRef(db,id)),
+    ...keys.map(key=>db.collection('propertySurveyCommunityMaster').doc(caseId(key))));
+  const masters=new Map(keys.map((key,i)=>[key,docs[ids.length+i].data()]));
   const defaults=new Map(ids.map((id,i)=>{
     const saved=docs[i].data();
     return [id,{id,revision:saved?.revision||0,choices:saved?.choices||{}}];
   }));
   for(const row of items){
     const id=profileId(row);
-    if(id)row.amenityProfile=defaults.get(id);
+    if(id){
+      row.amenityProfile=defaults.get(id);
+      attachMaster(row,masters,poi);
+    }
   }
 }
 
@@ -168,7 +175,7 @@ function createAtlasHandler({getAdmin,authenticate,fetcher=fetch,now=Date.now}){
       const {points,...map}=source;
       const items=records.map(s=>listing(s.data(),points,exact,agid,map.bounds));
       // Existing guest links always use their own snapshot, even after staff change a preset.
-      if(view==='preview')await addCommunityDefaults(db,items);
+      if(view==='preview')await addCommunityDefaults(db,items,map.poi);
       const visible=Object.fromEntries(Object.entries(amenities).filter(([index])=>items[index]?.xy));
       return send({items,map,amenities:visible});
     }catch(error){

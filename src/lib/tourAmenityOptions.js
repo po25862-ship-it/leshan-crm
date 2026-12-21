@@ -1,5 +1,6 @@
-const amenityKinds=['捷運','學校','公園','採買','醫療','餐飲'];
+const amenityKinds=['捷運','學校','公園','採買','醫療','餐飲','公車'];
 function category(name,type){
+  if(type==='交通'&&/^公車\s/.test(name))return '公車';
   if(type==='捷運')return '捷運';
   if(type==='地標'&&/國小|國中|高中|高職|國民小學|大學$/.test(name))return '學校';
   if(type==='地標'&&/公園|水園|滯洪池/.test(name))return '公園';
@@ -15,14 +16,17 @@ function locationOptions(poi,point){
   const [cx,cy]=point,seen=new Set(),options=[];
   for(const [name,x,y,type] of poi){
     if(!name||!Number.isFinite(x)||!Number.isFinite(y))continue;
-    const kind=category(name,type);
+    // Opt-in points must not displace supermarkets or parks on existing automatic maps.
+    const extra=type==='購物'&&/^(全家|7-ELEVEN)/i.test(name)?'採買':
+      type==='地標'&&/^公滯\d+$/.test(name)?'公園':'';
+    const kind=category(name,type)||extra;
     if(!kind)continue;
     const d=Math.hypot(x-cx,y-cy);
     if(d>(kind==='捷運'?8000:2500))continue;
     const id=x+','+y+'|'+name;
     if(seen.has(id))continue;
     seen.add(id);
-    options.push({id,name,kind,d:Math.round(d),xy:[x,y]});
+    options.push({id,name,kind,d:Math.round(d),xy:[x,y],optIn:!!extra||kind==='公車'});
   }
   return options.sort((a,b)=>a.d-b.d||a.id.localeCompare(b.id));
 }

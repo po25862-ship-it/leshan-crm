@@ -85,7 +85,7 @@ function SheetExport({data,active}){
   </div>;
 }
 
-function TourView({data,internal,guest,prefs,onChange,onSave,saveStatus,busy}){
+function TourView({data,internal,guest,prefs,overrides,onChange,onSave,saveStatus,busy}){
   const items=useMemo(()=>data.items.map((row,i)=>({
     ...row,places:resolvePlaces(locationOptions(data.map.poi,row.xy),prefs[i])
   })),[data,prefs]);
@@ -115,7 +115,7 @@ function TourView({data,internal,guest,prefs,onChange,onSave,saveStatus,busy}){
     {focus?<iframe title="林口台地生活地圖" className="ta-map" referrerPolicy="no-referrer" src={focus} allow="fullscreen"/>:
       <Overview key={revision} map={map} items={items} active={active} onSelect={choose}/>}
     {!focus&&<div className="ta-legend"><span>機場捷運</span><span>主要道路</span></div>}
-    {!focus&&!guest&&!internal&&item.xy&&<AmenityPicker key={active} row={item} index={active} options={options} value={prefs[active]||{}} onChange={next=>onChange(active,next)} busy={busy}
+    {!focus&&!guest&&!internal&&item.xy&&<AmenityPicker key={active} row={item} index={active} options={options} value={overrides[active]||{}} onChange={next=>onChange(active,next)} busy={busy}
       onSave={()=>onSave(active)} status={saveStatus?.id===item.amenityProfile?.id?saveStatus:null}/>}
     {internal&&!focus&&<p>生活機能已自動帶入。要更換地點或製作圖片，請點「分享給客人」。</p>}
     {!internal&&!focus&&items.some(row=>row.xy)&&<SheetExport key={active+revision} data={{items,map}} active={active}/>}
@@ -153,8 +153,8 @@ export default function PropertyAtlas({properties,user,agid,token,onLink,tourUrl
   const [saveStatus,setSaveStatus]=useState(null);
   const [saving,setSaving]=useState(false);
   const guest=token!==undefined;
-  // An explicit empty override means "automatic for this listing", even when a preset exists.
-  const prefs=useMemo(()=>{
+  // Only staff overrides are editable. Never copy inherited master points into store defaults.
+  const overrides=useMemo(()=>{
     if(guest)return data?.amenities||{};
     const effective={};
     data?.items.forEach((row,i)=>{
@@ -166,6 +166,16 @@ export default function PropertyAtlas({properties,user,agid,token,onLink,tourUrl
     return effective;
   },[guest,data,edits]);
   const url=tourUrl;
+  const prefs=useMemo(()=>{
+    if(guest)return overrides;
+    const result={...overrides};
+    data?.items.forEach((row,i)=>{
+      if(!row.masterAmenities)return;
+      const inherited=Object.fromEntries(Object.entries(row.masterAmenities.matches).map(([k,ids])=>[k,ids[0]]));
+      if(Object.keys(inherited).length)result[i]={...inherited,...overrides[i]};
+    });
+    return result;
+  },[guest,data,overrides]);
   function editPlaces(i,row){
     const next={...edits};
     if(row===null)delete next[i];
@@ -191,7 +201,7 @@ export default function PropertyAtlas({properties,user,agid,token,onLink,tourUrl
   async function saveCommunity(i){
     const row=data.items[i],profile=row.amenityProfile;
     if(!profile||busy||saving)return;
-    const choices=prefs[i]||{};
+    const choices=overrides[i]||{};
     setSaving(true);
     setSaveStatus({id:profile.id,message:'正在儲存共用設定…'});
     try{
@@ -229,6 +239,6 @@ export default function PropertyAtlas({properties,user,agid,token,onLink,tourUrl
       {data&&!data.items.some(i=>i.xy)&&<p>所選物件都沒有可核對的點位，請檢查地址或改用下方路段位置圖。</p>}
       {feedback&&<p role="status">{feedback}</p>}
     </div>}
-    {error?<p role="alert">{error}　<a href={ATLAS} target="_blank" rel="noreferrer">開啟生活地圖 ↗</a></p>:!data?<p role="status">正在讀取社區和生活機能…</p>:<TourView data={data} internal={internal} guest={guest} busy={busy||saving} prefs={prefs} onChange={editPlaces} onSave={saveCommunity} saveStatus={saveStatus}/>}
+    {error?<p role="alert">{error}　<a href={ATLAS} target="_blank" rel="noreferrer">開啟生活地圖 ↗</a></p>:!data?<p role="status">正在讀取社區和生活機能…</p>:<TourView data={data} internal={internal} guest={guest} busy={busy||saving} prefs={prefs} overrides={overrides} onChange={editPlaces} onSave={saveCommunity} saveStatus={saveStatus}/>}
   </div>;
 }

@@ -40,3 +40,12 @@ test('每間只列最近一處，排除動物醫院及超出範圍的地點，�
   expect(nearby([...poi].reverse(),[0,0],{公園:'100,1|公園一',醫療:false}).map(p=>p.name)).toEqual(['A7','公園一']);
   expect(nearby(poi,null)).toEqual([]);
 });
+
+test('便利商店、公車與編號公滯地不改變舊連結的自動選項',()=>{
+  const {nearby}=require('./tourAtlas');
+  const poi=[['全家 甲子店',10,0,'購物'],['公車 樂善公園',20,0,'交通'],['公滯6',30,0,'地標'],
+    ['全聯 文德店',50,0,'購物'],['樂善公園',60,0,'地標']];
+  expect(nearby(poi,[0,0]).map(p=>p.name)).toEqual(['樂善公園','全聯 文德店']);
+  expect(nearby(poi,[0,0],{採買:'10,0|全家 甲子店',公車:'20,0|公車 樂善公園',公園:'30,0|公滯6'}).map(p=>p.name))
+    .toEqual(['公滯6','全家 甲子店','公車 樂善公園']);
+});

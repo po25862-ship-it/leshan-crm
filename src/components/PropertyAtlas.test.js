@@ -111,3 +111,28 @@ test('同社區帶入、暫時調整、明確儲存共用，客人連結保留�
   await hit('.ta-share','建立連結');
   expect(JSON.parse(global.fetch.mock.calls[2][1].body).amenities).toEqual({0:choices,1:choices});
 });
+
+test('主檔只補未指定的類別，共用與隱藏優先，分享只含當下選項',async()=>{
+  const profile={id:'shared',revision:1,choices:{採買:false}};
+  const matches={學校:['10,200|文青國中小','10,170|樂善國小'],採買:['660,590|全聯'],公車:['11,22|公車 樂善公園']};
+  const preview={items:[{...data.items[0],amenityProfile:profile,masterAmenities:{matches,unmatched:['公滯7']}}],
+    map:{poi:[...data.map.poi,['文青國中小',10,200,'地標'],['公車 樂善公園',11,22,'交通']]}};
+  global.fetch.mockImplementation(async(url,opts)=>({ok:true,json:async()=>url.endsWith('=community')?
+    {id:'shared',revision:2,choices:JSON.parse(opts.body).choices}:url.endsWith('=tour')?{token}:preview}));
+  await act(async()=>root.render(<PropertyAtlas user={{getIdToken:async()=>'auth'}} properties={[{id:'a'}]}/>));
+  const hit=async(selector,str)=>act(async()=>[...host.querySelectorAll(selector+' button')].find(b=>b.textContent.includes(str)).click());
+  expect(host.querySelector('.ta-categories').textContent).toContain('學校主檔文青國中小');
+  expect(host.querySelector('.ta-places').textContent).toContain('公車 樂善公園');
+  expect(host.querySelector('.ta-places').textContent).not.toMatch(/全聯|公滯7/);
+  expect(host.querySelector('.ta-unmatched').textContent).toContain('公滯7');
+  await hit('.ta-categories','學校');
+  expect([...host.querySelectorAll('.ta-options span')].map(s=>s.textContent)).toEqual(['樂善國小 · 主檔','文青國中小 · 主檔']);
+  await hit('.ta-options','樂善國小');
+  await hit('.ta-community','存為社區共用');
+  const choices={學校:'10,170|樂善國小',採買:false};
+  expect(JSON.parse(global.fetch.mock.calls[1][1].body).choices).toEqual(choices);
+  await hit('.ta-share','建立連結');
+  expect(JSON.parse(global.fetch.mock.calls[2][1].body).amenities).toEqual({0:{...choices,公車:'11,22|公車 樂善公園'}});
+  await hit('.ta-picker','恢復自動');
+  expect(host.querySelector('.ta-places').textContent).toMatch(/文青國中小.*全聯/);
+});

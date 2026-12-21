@@ -8,7 +8,8 @@ function addressKey(raw) {
   if(!m||m[4]&&m[5])return '';
   return m[1]+m[2]+m[3]+(m[4]||m[5]?'之'+(m[4]||m[5]):'')+'號';
 }
-const nameKey=s=>canonicalCommunity(String(s||'').replace(/悦/g,'悅')).split('／')[0].normalize('NFKC').toLowerCase().replace(/[\s·・]/g,'');
+const {atlasName}=require('./atlas-master');
+const nameKey=s=>atlasName(s)||canonicalCommunity(String(s||'').replace(/悦/g,'悅')).split('／')[0].normalize('NFKC').toLowerCase().replace(/[\s·・]/g,'');
 const byDoor=new Map();
 function register(key,name){
   if(!key)return;

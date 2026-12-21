@@ -87,6 +87,16 @@ test('staff community choices follow the confirmed community across listings, no
   assert.equal(id,first[1].amenityProfile.id);
   assert.notEqual(id,first[2].amenityProfile.id);
   assert.equal(first[3].amenityProfile,undefined);
+  const masterKey='propertySurveyCommunityMaster/'+id;
+  store.set(masterKey,{name:'新潤翡麗',values:{transport:'體育大學捷運站',park:'公園甲',school:'未定位國小',security:'內部管理'}});
+  const auto=await read();
+  assert.deepEqual(auto[0].masterAmenities,{matches:{捷運:['950,1846|A7 體育大學站'],公園:['490,960|公園甲']},unmatched:['未定位國小']});
+  assert.deepEqual(auto[1].masterAmenities,auto[0].masterAmenities);
+  assert.equal(auto[2].masterAmenities,undefined);
+  assert.equal(auto[3].masterAmenities,undefined);
+  assert.doesNotMatch(JSON.stringify(auto),/內部管理/);
+  store.get(masterKey).values.transport='A8 捷運站';
+  assert.deepEqual((await read())[1].masterAmenities.matches.捷運,['-525,-274|A8 長庚醫院站']);
   const choices={公園:'490,960|公園甲',醫療:false};
   const save={ids:['one'],profileId:id,choices,revision};
   assert.equal((await call('community',save,'unknown')).code,403);
@@ -106,5 +116,25 @@ test('staff community choices follow the confirmed community across listings, no
   assert.deepEqual((await read())[0].amenityProfile.choices,{});
   const guest=(await call('tour',null,null,link.body.token)).body;
   assert.equal(guest.items[0].amenityProfile,undefined);
+  assert.equal(guest.items[0].masterAmenities,undefined);
   assert.deepEqual(guest.amenities[0],choices);
+});
+
+test('master entries resolve in field order, match A7 aliases, and keep unmatched places off the map',()=>{
+  const {matchAmenities,masterKeys}=require('../api/_lib/atlas-master');
+  const {locationOptions}=require('../src/lib/tourAmenityOptions');
+  const opts=locationOptions([['文青國中小',10,0,'地標'],['樂善國小',20,0,'地標'],['公滯6',30,0,'地標'],
+    ['全聯 文德店',30,0,'購物'],['全聯福利中心',190,0,'購物'],['全家 甲子店',15,0,'購物'],
+    ['公車 樂善公園',10,10,'交通'],['樂善公園',2700,0,'地標'],['A7 體育大學站',300,10,'捷運'],
+    ['A8 長庚醫院站',400,10,'捷運'],['文德路黃昏市場',60,10,'購物']],[0,0]);
+  assert.deepEqual(matchAmenities({school:'樂善國小、文青國小／文青國中小',park:'公滯5、公滯６、樂善公園',
+    market:'全聯福利中心、全家便利商店、文德黃昏市場',transport:'公車-樂善公園、林口交流道、機捷 Ａ７ 體育大學站'},opts),
+    {matches:{學校:['20,0|樂善國小','10,0|文青國中小'],公園:['30,0|公滯6'],
+      採買:['30,0|全聯 文德店','15,0|全家 甲子店','60,10|文德路黃昏市場'],公車:['10,10|公車 樂善公園'],捷運:['300,10|A7 體育大學站']},
+      unmatched:['公滯5','樂善公園','林口交流道']});
+  assert.deepEqual(matchAmenities({transport:'A8 捷運站'},opts).matches.捷運,['400,10|A8 長庚醫院站']);
+  assert.deepEqual(matchAmenities({transport:'A7 長庚醫院站'},opts).matches,{});
+  assert.ok(masterKeys('大亮・泊').includes('大亮泊'));
+  assert.ok(masterKeys('知森堂森木').includes('森木'));
+  assert.ok(masterKeys('名軒快樂家').includes('名軒'));
 });
