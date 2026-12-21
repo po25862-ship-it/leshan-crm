@@ -3,6 +3,7 @@ import { HashRouter, Routes, Route, NavLink, Link, useLocation } from "react-rou
 import { doc, setDoc, serverTimestamp } from "firebase/firestore";
 import { db } from "./firebase";
 import { useDoc } from "./hooks/useDoc";
+import { MAIN_OWNER_UID } from "./lib/url";
 import Dashboard from "./pages/Dashboard";
 import Sellers from "./pages/Sellers";
 import SellerDetail from "./pages/SellerDetail";
@@ -11,6 +12,7 @@ import Rentals from "./pages/Rentals";
 const CompanyRentals = lazy(() => import("./pages/CompanyRentals"));
 const MarketCases = lazy(() => import("./pages/MarketCases"));
 const PropertyAudit = lazy(() => import("./pages/PropertyAudit"));
+const ExpiredCases = lazy(() => import("./pages/ExpiredCases"));
 const OutreachLetters = lazy(() => import("./pages/OutreachLetters"));
 const PropertySurvey = lazy(() => import("./pages/PropertySurvey"));
 import RentalDetail from "./pages/RentalDetail";
@@ -47,6 +49,7 @@ import {
   SearchCheck,
   MessagesSquare,
   CalendarDays,
+  CalendarClock,
   MessageCircle,
   WandSparkles,
   Settings as SettingsIcon,
@@ -68,6 +71,7 @@ const desktopNavItems = [
   { to: "/needs", label: "客需管理", icon: SearchCheck },
   { to: "/properties", label: "物件管理", icon: Building2 },
   { to: "/property-audit", label: "物件核對", icon: ListTodo },
+  { to: "/expired-cases", label: "逾期案件", icon: CalendarClock, ownerOnly: true },
   { to: "/property-survey", label: "物調製作", icon: ScanText },
   { to: "/company-rentals", label: "公司租賃", icon: KeyRound },
   { to: "/outreach", label: "開發信", icon: Mail },
@@ -102,7 +106,7 @@ function DesktopSidebar() {
         </div>
       </div>
       <nav className="sidebar-nav" aria-label="主要導覽">
-        {desktopNavItems.map(({ to, label, icon: Icon, end }) => (
+        {desktopNavItems.filter(item => !item.ownerOnly || user.uid === MAIN_OWNER_UID).map(({ to, label, icon: Icon, end }) => (
           <NavLink key={to} to={to} end={end} className={({ isActive }) => (isActive ? "active" : "")}>
             <Icon size={16} strokeWidth={2.1} aria-hidden="true" />
             <span>{label}</span>
@@ -153,6 +157,7 @@ function DesktopTopBar() {
 }
 
 function AppRoutes() {
+  const { user } = useAuth();
   return (
     <Routes>
       <Route path="/" element={<Dashboard />} />
@@ -170,6 +175,9 @@ function AppRoutes() {
       <Route path="/properties" element={<><PropertyCatalogNav /><Properties /></>} />
       <Route path="/properties/market-catalog" element={<GuishanMarketCatalog importEnabled />} />
       <Route path="/property-audit" element={<Suspense fallback={<main>載入物件核對表…</main>}><PropertyAudit /></Suspense>} />
+      <Route path="/expired-cases" element={user.uid === MAIN_OWNER_UID
+        ? <Suspense fallback={<main>載入逾期案件…</main>}><ExpiredCases /></Suspense>
+        : <main>此分頁限主要負責人使用。<Link to="/">回首頁</Link></main>} />
       <Route path="/property-survey" element={<Suspense fallback={<main>載入物調工具…</main>}><PropertySurvey /></Suspense>} />
       <Route path="/needs" element={<Needs />} />
       <Route path="/matching" element={<MatchingRecommendations />} />
